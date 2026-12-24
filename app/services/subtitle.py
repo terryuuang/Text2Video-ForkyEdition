@@ -1,7 +1,6 @@
-import json
 import os.path
 import re
-from timeit import default_timer as timer
+from difflib import SequenceMatcher
 
 from faster_whisper import WhisperModel
 from loguru import logger
@@ -57,9 +56,7 @@ def create(audio_file, subtitle_file: str = ""):
         f"detected language: '{info.language}', probability: {info.language_probability:.2f}"
     )
 
-    start = timer()
     subtitles = []
-
     def recognized(seg_text, seg_start, seg_end):
         seg_text = seg_text.strip()
         if not seg_text:
@@ -113,11 +110,6 @@ def create(audio_file, subtitle_file: str = ""):
 
         recognized(seg_text, seg_start, seg_end)
 
-    end = timer()
-
-    diff = end - start
-    logger.info(f"complete, elapsed: {diff:.2f} s")
-
     idx = 1
     lines = []
     for subtitle in subtitles:
@@ -158,30 +150,9 @@ def file_to_subtitles(filename):
     return times_texts
 
 
-def levenshtein_distance(s1, s2):
-    if len(s1) < len(s2):
-        return levenshtein_distance(s2, s1)
-
-    if len(s2) == 0:
-        return len(s1)
-
-    previous_row = range(len(s2) + 1)
-    for i, c1 in enumerate(s1):
-        current_row = [i + 1]
-        for j, c2 in enumerate(s2):
-            insertions = previous_row[j + 1] + 1
-            deletions = current_row[j] + 1
-            substitutions = previous_row[j] + (c1 != c2)
-            current_row.append(min(insertions, deletions, substitutions))
-        previous_row = current_row
-
-    return previous_row[-1]
-
-
 def similarity(a, b):
-    distance = levenshtein_distance(a.lower(), b.lower())
-    max_length = max(len(a), len(b))
-    return 1 - (distance / max_length)
+    """Text similarity in [0, 1]; 1.0 means identical."""
+    return SequenceMatcher(None, a.lower(), b.lower()).ratio()
 
 
 def correct(subtitle_file, video_script):
@@ -218,30 +189,16 @@ def correct(subtitle_file, video_script):
                 else:
                     break
 
-            if similarity(script_line, combined_subtitle) > 0.8:
-                logger.warning(
-                    f"Merged/Corrected - Script: {script_line}, Subtitle: {combined_subtitle}"
-                )
-                new_subtitle_items.append(
-                    (
-                        len(new_subtitle_items) + 1,
-                        f"{start_time} --> {end_time}",
-                        script_line,
-                    )
-                )
-                corrected = True
+            # Whether or not the merged subtitle is close enough, the script
+            # text is authoritative: always emit it with the merged time span.
+            if similarity(script_line, combined_subtitle) <= 0.8:
+                logger.warning(f"Subtitle mismatch, using script text: {script_line!r} vs {combined_subtitle!r}")
             else:
-                logger.warning(
-                    f"Mismatch - Script: {script_line}, Subtitle: {combined_subtitle}"
-                )
-                new_subtitle_items.append(
-                    (
-                        len(new_subtitle_items) + 1,
-                        f"{start_time} --> {end_time}",
-                        script_line,
-                    )
-                )
-                corrected = True
+                logger.warning(f"Merged/Corrected: {combined_subtitle!r} -> {script_line!r}")
+            new_subtitle_items.append(
+                (len(new_subtitle_items) + 1, f"{start_time} --> {end_time}", script_line)
+            )
+            corrected = True
 
             script_index += 1
             subtitle_index = next_subtitle_index
@@ -276,24 +233,3 @@ def correct(subtitle_file, video_script):
         logger.info("Subtitle corrected")
     else:
         logger.success("Subtitle is correct")
-
-
-if __name__ == "__main__":
-    task_id = "c12fd1e6-4b0a-4d65-a075-c87abe35a072"
-    task_dir = utils.task_dir(task_id)
-    subtitle_file = f"{task_dir}/subtitle.srt"
-    audio_file = f"{task_dir}/audio.mp3"
-
-    subtitles = file_to_subtitles(subtitle_file)
-    print(subtitles)
-
-    script_file = f"{task_dir}/script.json"
-    with open(script_file, "r") as f:
-        script_content = f.read()
-    s = json.loads(script_content)
-    script = s.get("script")
-
-    correct(subtitle_file, script)
-
-    subtitle_file = f"{task_dir}/subtitle-test.srt"
-    create(audio_file, subtitle_file)

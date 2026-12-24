@@ -31,7 +31,7 @@ class RedisTaskManager(TaskManager):
                 "params"
             ].dict()
 
-        # 將函數物件轉換為其名稱
+        # Serialize a function object as its name.
         task_with_serializable_params["func"] = self._serialize_func(task["func"])
         self.redis_client.rpush(self.queue, json.dumps(task_with_serializable_params))
 
@@ -39,7 +39,7 @@ class RedisTaskManager(TaskManager):
         task_json = self.redis_client.lpop(self.queue)
         if task_json:
             task_info = json.loads(task_json)
-            # 將函數名稱轉換回函數物件
+            # Resolve the function name back to a callable.
             task_info["func"] = self._deserialize_func(task_info["func"])
 
             if "params" in task_info["kwargs"] and isinstance(
@@ -56,11 +56,11 @@ class RedisTaskManager(TaskManager):
         return self.redis_client.llen(self.queue) == 0
 
     def _serialize_func(self, func):
-        # 將函數物件轉換為其名稱
+        # Serialize a function object as its name.
         return func.__name__
 
     def _deserialize_func(self, func_name):
-        # 將函數名稱轉換回函數物件
+        # Resolve the function name back to a callable.
         if func_name in globals():
             return globals()[func_name]
         else:

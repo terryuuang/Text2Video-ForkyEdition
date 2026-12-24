@@ -1,280 +1,123 @@
 import json
-import logging
 import re
-import requests
 from typing import List
 
-import g4f
 from loguru import logger
 from openai import AzureOpenAI, OpenAI
-from openai.types.chat import ChatCompletion
 
 from app.config import config
 
 _max_retries = 5
 
+# OpenAI-compatible LLM providers: provider -> default base_url / model.
+# Adding a provider here is all it takes to support it; credentials go in
+# config.toml as `<provider>_api_key` (and optionally `<provider>_base_url`,
+# `<provider>_model_name`).
+OPENAI_COMPAT_PROVIDERS = {
+# Taiwan NCHC RAP portal (OpenAI-compatible).
+    "rap": {
+        "base_url": "https://portal.genai.nchc.org.tw/api/v1",
+        "model_name": "Llama-4-Maverick-17B-128E-Instruct-FP8",
+    },
+    "openai": {"base_url": "https://api.openai.com/v1", "model_name": "gpt-4.1-mini"},
+    "gemini": {
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "model_name": "gemini-2.0-flash",
+    },
+    "deepseek": {"base_url": "https://api.deepseek.com", "model_name": "deepseek-chat"},
+    "qwen": {
+        "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "model_name": "qwen-plus",
+    },
+    "oneapi": {"base_url": "", "model_name": ""},
+    "ollama": {
+        "base_url": "http://localhost:11434/v1",
+        "model_name": "qwen:7b",
+        # Any non-empty string works as the Ollama API key.
+        "api_key": "ollama",
+    },
+}
+
 
 def _generate_response(prompt: str) -> str:
+    """Send a single user prompt to the configured LLM and return the text.
+
+    Errors are returned as an "Error: ..." string instead of raising.
+    """
     try:
-        content = ""
-        llm_provider = config.app.get("llm_provider", "openai")
+        llm_provider = config.app.get("llm_provider", "openai").lower().strip()
         logger.info(f"llm provider: {llm_provider}")
-        if llm_provider == "g4f":
-            model_name = config.app.get("g4f_model_name", "")
-            if not model_name:
-                model_name = "gpt-3.5-turbo-16k-0613"
-            content = g4f.ChatCompletion.create(
-                model=model_name,
-                messages=[{"role": "user", "content": prompt}],
+
+        api_key = config.app.get(f"{llm_provider}_api_key", "")
+        model_name = config.app.get(f"{llm_provider}_model_name", "")
+        base_url = config.app.get(f"{llm_provider}_base_url", "")
+
+        if llm_provider in OPENAI_COMPAT_PROVIDERS:
+            defaults = OPENAI_COMPAT_PROVIDERS[llm_provider]
+            base_url = base_url or defaults["base_url"]
+            model_name = model_name or defaults["model_name"]
+            api_key = api_key or defaults.get("api_key", "")
+        elif llm_provider == "azure":
+            base_url = base_url or config.app.get("azure_base_url", "")
+        else:
+            raise ValueError(
+                f"unknown llm provider: {llm_provider}, supported: "
+                f"{', '.join(list(OPENAI_COMPAT_PROVIDERS) + ['azure'])}"
+            )
+
+        if llm_provider != "ollama" and not api_key:
+            raise ValueError(
+                f"{llm_provider}: api_key is not set, please set it in the config.toml file."
+            )
+        if not model_name:
+            raise ValueError(
+                f"{llm_provider}: model_name is not set, please set it in the config.toml file."
+            )
+        if not base_url:
+            raise ValueError(
+                f"{llm_provider}: base_url is not set, please set it in the config.toml file."
+            )
+
+        if llm_provider == "azure":
+            client = AzureOpenAI(
+                api_key=api_key,
+                api_version=config.app.get("azure_api_version", "2024-02-15-preview"),
+                azure_endpoint=base_url,
             )
         else:
-            api_version = ""  # for azure
-            if llm_provider == "ollama":
-                # api_key = config.app.get("openai_api_key")
-                api_key = "ollama"  # any string works but you are required to have one
-                model_name = config.app.get("ollama_model_name")
-                base_url = config.app.get("ollama_base_url", "")
-                if not base_url:
-                    base_url = "http://localhost:11434/v1"
-            elif llm_provider == "openai":
-                api_key = config.app.get("openai_api_key")
-                model_name = config.app.get("openai_model_name")
-                base_url = config.app.get("openai_base_url", "")
-                if not base_url:
-                    base_url = "https://api.openai.com/v1"
-            elif llm_provider == "oneapi":
-                api_key = config.app.get("oneapi_api_key")
-                model_name = config.app.get("oneapi_model_name")
-                base_url = config.app.get("oneapi_base_url", "")
-            elif llm_provider == "azure":
-                api_key = config.app.get("azure_api_key")
-                model_name = config.app.get("azure_model_name")
-                base_url = config.app.get("azure_base_url", "")
-                api_version = config.app.get("azure_api_version", "2024-02-15-preview")
-            elif llm_provider == "gemini":
-                api_key = config.app.get("gemini_api_key")
-                model_name = config.app.get("gemini_model_name")
-                base_url = "***"
-            elif llm_provider == "cloudflare":
-                api_key = config.app.get("cloudflare_api_key")
-                model_name = config.app.get("cloudflare_model_name")
-                account_id = config.app.get("cloudflare_account_id")
-                base_url = "***"
-            elif llm_provider == "ernie":
-                api_key = config.app.get("ernie_api_key")
-                secret_key = config.app.get("ernie_secret_key")
-                base_url = config.app.get("ernie_base_url")
-                model_name = "***"
-                if not secret_key:
-                    raise ValueError(
-                        f"{llm_provider}: secret_key is not set, please set it in the config.toml file."
-                    )
-            elif llm_provider == "pollinations":
-                try:
-                    base_url = config.app.get("pollinations_base_url", "")
-                    if not base_url:
-                        base_url = "https://text.pollinations.ai/openai"
-                    model_name = config.app.get("pollinations_model_name", "openai-fast")
+            client = OpenAI(api_key=api_key, base_url=base_url)
 
-                    # Prepare the payload
-                    payload = {
-                        "model": model_name,
-                        "messages": [
-                            {"role": "user", "content": prompt}
-                        ],
-                        "seed": 101  # Optional but helps with reproducibility
-                    }
-
-                    # Optional parameters if configured
-                    if config.app.get("pollinations_private"):
-                        payload["private"] = True
-                    if config.app.get("pollinations_referrer"):
-                        payload["referrer"] = config.app.get("pollinations_referrer")
-
-                    headers = {
-                        "Content-Type": "application/json"
-                    }
-
-                    # Make the API request
-                    response = requests.post(base_url, headers=headers, json=payload)
-                    response.raise_for_status()
-                    result = response.json()
-
-                    if result and "choices" in result and len(result["choices"]) > 0:
-                        content = result["choices"][0]["message"]["content"]
-                        return content.replace("\n", "")
-                    else:
-                        raise Exception(f"[{llm_provider}] returned an invalid response format")
-
-                except requests.exceptions.RequestException as e:
-                    raise Exception(f"[{llm_provider}] request failed: {str(e)}")
-                except Exception as e:
-                    raise Exception(f"[{llm_provider}] error: {str(e)}")
-            elif llm_provider == "rap":
-                api_key = config.app.get("rap_api_key")
-                model_name = config.app.get("rap_model_name")
-                base_url = config.app.get("rap_base_url")
-                if not base_url:
-                    base_url = "https://portal.genai.nchc.org.tw/api/v1"
-
-            if llm_provider not in ["pollinations", "ollama"]:  # Skip validation for providers that don't require API key
-                if not api_key:
-                    raise ValueError(
-                        f"{llm_provider}: api_key is not set, please set it in the config.toml file."
-                    )
-                if not model_name:
-                    raise ValueError(
-                        f"{llm_provider}: model_name is not set, please set it in the config.toml file."
-                    )
-                if not base_url:
-                    raise ValueError(
-                        f"{llm_provider}: base_url is not set, please set it in the config.toml file."
-                    )
-
-            if llm_provider == "gemini":
-                import google.generativeai as genai
-
-                genai.configure(api_key=api_key, transport="rest")
-
-                generation_config = {
-                    "temperature": 0.5,
-                    "top_p": 1,
-                    "top_k": 1,
-                    "max_output_tokens": 2048,
-                }
-
-                safety_settings = [
-                    {
-                        "category": "HARM_CATEGORY_HARASSMENT",
-                        "threshold": "BLOCK_ONLY_HIGH",
-                    },
-                    {
-                        "category": "HARM_CATEGORY_HATE_SPEECH",
-                        "threshold": "BLOCK_ONLY_HIGH",
-                    },
-                    {
-                        "category": "HARM_CATEGORY_SEXUALLY_EXPLICIT",
-                        "threshold": "BLOCK_ONLY_HIGH",
-                    },
-                    {
-                        "category": "HARM_CATEGORY_DANGEROUS_CONTENT",
-                        "threshold": "BLOCK_ONLY_HIGH",
-                    },
-                ]
-
-                model = genai.GenerativeModel(
-                    model_name=model_name,
-                    generation_config=generation_config,
-                    safety_settings=safety_settings,
-                )
-
-                try:
-                    response = model.generate_content(prompt)
-                    candidates = response.candidates
-                    generated_text = candidates[0].content.parts[0].text
-                except (AttributeError, IndexError) as e:
-                    print("Gemini Error:", e)
-
-                return generated_text
-
-            if llm_provider == "cloudflare":
-                response = requests.post(
-                    f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model_name}",
-                    headers={"Authorization": f"Bearer {api_key}"},
-                    json={
-                        "messages": [
-                            {
-                                "role": "system",
-                                "content": "You are a friendly assistant",
-                            },
-                            {"role": "user", "content": prompt},
-                        ]
-                    },
-                )
-                result = response.json()
-                logger.info(result)
-                return result["result"]["response"]
-
-            if llm_provider == "ernie":
-                response = requests.post(
-                    "https://aip.baidubce.com/oauth/2.0/token",
-                    params={
-                        "grant_type": "client_credentials",
-                        "client_id": api_key,
-                        "client_secret": secret_key,
-                    }
-                )
-                access_token = response.json().get("access_token")
-                url = f"{base_url}?access_token={access_token}"
-
-                payload = json.dumps(
-                    {
-                        "messages": [{"role": "user", "content": prompt}],
-                        "temperature": 0.5,
-                        "top_p": 0.8,
-                        "penalty_score": 1,
-                        "disable_search": False,
-                        "enable_citation": False,
-                        "response_format": "text",
-                    }
-                )
-                headers = {"Content-Type": "application/json"}
-
-                response = requests.request(
-                    "POST", url, headers=headers, data=payload
-                ).json()
-                return response.get("result")
-
-            if llm_provider == "azure":
-                client = AzureOpenAI(
-                    api_key=api_key,
-                    api_version=api_version,
-                    azure_endpoint=base_url,
-                )
-            elif llm_provider in ["rap", "openai", "ollama", "oneapi"]:
-                client = OpenAI(
-                    api_key=api_key,
-                    base_url=base_url,
-                )
-            else:
-                # 對於其他特殊提供商，直接返回，避免進入通用OpenAI處理
-                pass
-
-            if llm_provider in ["azure", "rap", "openai", "ollama", "oneapi"]:
-                response = client.chat.completions.create(
-                    model=model_name, messages=[{"role": "user", "content": prompt}]
-                )
-                if response:
-                    if isinstance(response, ChatCompletion):
-                        content = response.choices[0].message.content
-                    else:
-                        raise Exception(
-                            f'[{llm_provider}] returned an invalid response: "{response}", please check your network '
-                            f"connection and try again."
-                        )
-                else:
-                    raise Exception(
-                        f"[{llm_provider}] returned an empty response, please check your network connection and try again."
-                    )
-
-        return content.replace("\n", "")
+        response = client.chat.completions.create(
+            model=model_name, messages=[{"role": "user", "content": prompt}]
+        )
+        if not getattr(response, "choices", None):
+            raise Exception(
+                f'[{llm_provider}] returned an invalid response: "{response}", please check your network '
+                f"connection and try again."
+            )
+        return response.choices[0].message.content
     except Exception as e:
         return f"Error: {str(e)}"
 
 
 def generate_script(
-    video_subject: str, language: str = "", paragraph_number: int = 1, custom_prompt: str = None
+    video_subject: str,
+    language: str = "",
+    paragraph_number: int = 1,
+    custom_prompt: str = None,
 ) -> str:
+    """Generate the narration script for a video subject.
+
+    `custom_prompt` replaces the built-in prompt template when given; the
+    placeholders {video_subject}, {paragraph_number} and {language} are
+    substituted either way.
+    """
     if custom_prompt:
-        # 使用使用者自定義的prompt，但需要確保包含必要的變數
-        prompt = custom_prompt
-        # 替換變數（如果使用者在自定義prompt中使用了這些變數）
-        prompt = prompt.replace("{video_subject}", video_subject)
-        prompt = prompt.replace("{paragraph_number}", str(paragraph_number))
-        if language:
-            prompt = prompt.replace("{language}", language)
+        prompt = custom_prompt.replace("{video_subject}", video_subject).replace(
+            "{paragraph_number}", str(paragraph_number)
+        )
+        prompt = prompt.replace("{language}", language or "")
     else:
-        # 使用預設的prompt
         prompt = f"""
 # Role: Video Script Generator
 
@@ -302,23 +145,11 @@ Generate a script for a video, depending on the subject of the video.
     logger.info(f"subject: {video_subject}")
 
     def format_response(response):
-        # Clean the script
-        # Remove asterisks, hashes
-        response = response.replace("*", "")
-        response = response.replace("#", "")
-
-        # Remove markdown syntax
+        # Strip markdown noise some models add despite the instructions.
+        response = response.replace("*", "").replace("#", "")
         response = re.sub(r"\[.*\]", "", response)
         response = re.sub(r"\(.*\)", "", response)
-
-        # Split the script into paragraphs
-        paragraphs = response.split("\n\n")
-
-        # Select the specified number of paragraphs
-        # selected_paragraphs = paragraphs[:paragraph_number]
-
-        # Join the selected paragraphs into a single string
-        return "\n\n".join(paragraphs)
+        return "\n\n".join(response.split("\n\n"))
 
     for i in range(_max_retries):
         try:
@@ -326,9 +157,9 @@ Generate a script for a video, depending on the subject of the video.
             if response:
                 final_script = format_response(response)
             else:
-                logging.error("gpt returned an empty response")
+                logger.error("llm returned an empty response")
 
-            # g4f 可能會回傳錯誤訊息
+            # A quota-exhausted page from a free-tier provider is not a script.
             if final_script and "當日額度已消耗完" in final_script:
                 raise ValueError(final_script)
 
@@ -339,6 +170,7 @@ Generate a script for a video, depending on the subject of the video.
 
         if i < _max_retries:
             logger.warning(f"failed to generate video script, trying again... {i + 1}")
+
     if "Error: " in final_script:
         logger.error(f"failed to generate video script: {final_script}")
     else:
@@ -347,6 +179,7 @@ Generate a script for a video, depending on the subject of the video.
 
 
 def generate_terms(video_subject: str, video_script: str, amount: int = 5) -> List[str]:
+    """Generate `amount` English stock-video search terms for a subject/script."""
     prompt = f"""
 # Role: Video Search Terms Generator
 
@@ -381,44 +214,29 @@ Please note that you must use English for generating video search terms; Chinese
         try:
             response = _generate_response(prompt)
             if "Error: " in response:
-                logger.error(f"failed to generate video script: {response}")
+                logger.error(f"failed to generate video terms: {response}")
                 return response
-            search_terms = json.loads(response)
-            if not isinstance(search_terms, list) or not all(
-                isinstance(term, str) for term in search_terms
-            ):
+            parsed = json.loads(response)
+            if isinstance(parsed, list) and all(isinstance(t, str) for t in parsed):
+                search_terms = parsed
+            else:
                 logger.error("response is not a list of strings.")
                 continue
-
         except Exception as e:
             logger.warning(f"failed to generate video terms: {str(e)}")
             if response:
+                # Recover a JSON array embedded in surrounding prose.
                 match = re.search(r"\[.*]", response)
                 if match:
                     try:
                         search_terms = json.loads(match.group())
-                    except Exception as e:
-                        logger.warning(f"failed to generate video terms: {str(e)}")
+                    except Exception:
                         pass
 
-        if search_terms and len(search_terms) > 0:
+        if search_terms:
             break
         if i < _max_retries:
             logger.warning(f"failed to generate video terms, trying again... {i + 1}")
 
     logger.success(f"completed: \n{search_terms}")
     return search_terms
-
-
-if __name__ == "__main__":
-    video_subject = "生命的意義是什麼"
-    script = generate_script(
-        video_subject=video_subject, language="zh-CN", paragraph_number=1
-    )
-    print("######################")
-    print(script)
-    search_terms = generate_terms(
-        video_subject=video_subject, video_script=script, amount=5
-    )
-    print("######################")
-    print(search_terms)

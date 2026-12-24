@@ -7,7 +7,7 @@ from loguru import logger
 
 from app.config import config
 from app.models import const
-from app.models.schema import VideoConcatMode, VideoParams
+from app.models.schema import VideoConcatMode, VideoParams, VideoTransitionMode
 from app.services import llm, material, subtitle, video, voice
 from app.services import state as sm
 from app.utils import utils
@@ -104,7 +104,7 @@ def generate_subtitle(task_id, params, video_script, sub_maker, audio_file):
     subtitle_fallback = False
     if subtitle_provider == "edge":
         voice.create_subtitle(
-            text=video_script, sub_maker=sub_maker, subtitle_file=subtitle_path
+            text=video_script, track=sub_maker, subtitle_file=subtitle_path
         )
         if not os.path.exists(subtitle_path):
             subtitle_fallback = True
@@ -208,11 +208,23 @@ def generate_final_videos(
 
 
 def start(task_id, params: VideoParams, stop_at: str = "video"):
+    """Run the full generation pipeline, marking the task FAILED on any error."""
+    try:
+        return _start(task_id, params, stop_at)
+    except Exception as e:
+        logger.exception(f"task {task_id} failed")
+        sm.state.update_task(task_id, state=const.TASK_STATE_FAILED, message=str(e))
+        return None
+
+
+def _start(task_id, params: VideoParams, stop_at: str = "video"):
     logger.info(f"start task: {task_id}, stop_at: {stop_at}")
     sm.state.update_task(task_id, state=const.TASK_STATE_PROCESSING, progress=5)
 
     if type(params.video_concat_mode) is str:
         params.video_concat_mode = VideoConcatMode(params.video_concat_mode)
+    if params.video_transition_mode is not None and type(params.video_transition_mode) is str:
+        params.video_transition_mode = VideoTransitionMode(params.video_transition_mode)
 
     # 1. Generate script
     video_script = generate_script(task_id, params)
@@ -327,13 +339,3 @@ def start(task_id, params: VideoParams, stop_at: str = "video"):
         task_id, state=const.TASK_STATE_COMPLETE, progress=100, **kwargs
     )
     return kwargs
-
-
-if __name__ == "__main__":
-    task_id = "task_id"
-    params = VideoParams(
-        video_subject="金錢的作用",
-        voice_name="zh-CN-XiaoyiNeural-Female",
-        voice_rate=1.0,
-    )
-    start(task_id, params, stop_at="video")

@@ -1,5 +1,6 @@
 import os
 import random
+from concurrent.futures import ThreadPoolExecutor
 from typing import List
 from urllib.parse import urlencode
 
@@ -11,24 +12,32 @@ from app.config import config
 from app.models.schema import MaterialInfo, VideoAspect, VideoConcatMode
 from app.utils import utils
 
-requested_count = 0
+UA_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36"
+}
+
+_key_rotation = 0
 
 
 def get_api_key(cfg_key: str):
+    """Return one API key from the configured list, rotating across calls.
+
+    Never log the returned value: it is a live credential.
+    """
     api_keys = config.app.get(cfg_key)
     if not api_keys:
+        # Only name the missing key; do not dump the whole config, which
+        # would leak every other API key into the logs.
         raise ValueError(
-            f"\n\n##### {cfg_key} is not set #####\n\nPlease set it in the config.toml file: {config.config_file}\n\n"
-            f"{utils.to_json(config.app)}"
+            f"\n\n##### {cfg_key} is not set #####\n\nPlease set it in the config.toml file: {config.config_file}\n"
         )
 
-    # if only one key is provided, return it
     if isinstance(api_keys, str):
         return api_keys
 
-    global requested_count
-    requested_count += 1
-    return api_keys[requested_count % len(api_keys)]
+    global _key_rotation
+    _key_rotation += 1
+    return api_keys[_key_rotation % len(api_keys)]
 
 
 def search_videos_pexels(
@@ -37,54 +46,34 @@ def search_videos_pexels(
     video_aspect: VideoAspect = VideoAspect.portrait,
 ) -> List[MaterialInfo]:
     aspect = VideoAspect(video_aspect)
-    video_orientation = aspect.name
     video_width, video_height = aspect.to_resolution()
     api_key = get_api_key("pexels_api_keys")
-    headers = {
-        "Authorization": api_key,
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36",
-    }
-    # Build URL
-    params = {"query": search_term, "per_page": 20, "orientation": video_orientation}
+    headers = {"Authorization": api_key, **UA_HEADERS}
+    params = {"query": search_term, "per_page": 20, "orientation": aspect.name}
     query_url = f"https://api.pexels.com/videos/search?{urlencode(params)}"
-    logger.info(f"searching videos: {query_url}, with proxies: {config.proxy}")
+    logger.info(f"searching videos: {query_url}")
 
     try:
-        r = requests.get(
-            query_url,
-            headers=headers,
-            proxies=config.proxy,
-            verify=False,
-            timeout=(30, 60),
-        )
+        r = requests.get(query_url, headers=headers, proxies=config.proxy, timeout=(30, 60))
         response = r.json()
-        video_items = []
         if "videos" not in response:
             logger.error(f"search videos failed: {response}")
-            return video_items
-        videos = response["videos"]
-        # loop through each video in the result
-        for v in videos:
-            duration = v["duration"]
-            # check if video has desired minimum duration
-            if duration < minimum_duration:
+            return []
+
+        video_items = []
+        for v in response["videos"]:
+            # Keep only videos long enough and exactly at the target resolution.
+            if v["duration"] < minimum_duration:
                 continue
-            video_files = v["video_files"]
-            # loop through each url to determine the best quality
-            for video in video_files:
-                w = int(video["width"])
-                h = int(video["height"])
-                if w == video_width and h == video_height:
-                    item = MaterialInfo()
-                    item.provider = "pexels"
-                    item.url = video["link"]
-                    item.duration = duration
-                    video_items.append(item)
+            for video in v["video_files"]:
+                if int(video["width"]) == video_width and int(video["height"]) == video_height:
+                    video_items.append(
+                        MaterialInfo(provider="pexels", url=video["link"], duration=v["duration"])
+                    )
                     break
         return video_items
     except Exception as e:
         logger.error(f"search videos failed: {str(e)}")
-
     return []
 
 
@@ -94,103 +83,75 @@ def search_videos_pixabay(
     video_aspect: VideoAspect = VideoAspect.portrait,
 ) -> List[MaterialInfo]:
     aspect = VideoAspect(video_aspect)
-
-    video_width, video_height = aspect.to_resolution()
-
+    video_width, _ = aspect.to_resolution()
     api_key = get_api_key("pixabay_api_keys")
-    # Build URL
     params = {
         "q": search_term,
         "video_type": "all",  # Accepted values: "all", "film", "animation"
         "per_page": 50,
-        "key": api_key,
     }
+    # The API key travels in a header-like query param; keep it out of logs.
     query_url = f"https://pixabay.com/api/videos/?{urlencode(params)}"
-    logger.info(f"searching videos: {query_url}, with proxies: {config.proxy}")
+    logger.info(f"searching videos: {query_url}")
 
     try:
         r = requests.get(
-            query_url, proxies=config.proxy, verify=False, timeout=(30, 60)
+            query_url, params={"key": api_key}, proxies=config.proxy, timeout=(30, 60)
         )
         response = r.json()
-        video_items = []
         if "hits" not in response:
             logger.error(f"search videos failed: {response}")
-            return video_items
-        videos = response["hits"]
-        # loop through each video in the result
-        for v in videos:
-            duration = v["duration"]
-            # check if video has desired minimum duration
-            if duration < minimum_duration:
+            return []
+
+        video_items = []
+        for v in response["hits"]:
+            if v["duration"] < minimum_duration:
                 continue
-            video_files = v["videos"]
-            # loop through each url to determine the best quality
-            for video_type in video_files:
-                video = video_files[video_type]
-                w = int(video["width"])
-                # h = int(video["height"])
-                if w >= video_width:
-                    item = MaterialInfo()
-                    item.provider = "pixabay"
-                    item.url = video["url"]
-                    item.duration = duration
-                    video_items.append(item)
+            for quality in v["videos"].values():
+                if int(quality["width"]) >= video_width:
+                    video_items.append(
+                        MaterialInfo(provider="pixabay", url=quality["url"], duration=v["duration"])
+                    )
                     break
         return video_items
     except Exception as e:
         logger.error(f"search videos failed: {str(e)}")
-
     return []
 
 
 def save_video(video_url: str, save_dir: str = "") -> str:
     if not save_dir:
         save_dir = utils.storage_dir("cache_videos")
-
-    if not os.path.exists(save_dir):
-        os.makedirs(save_dir)
+    os.makedirs(save_dir, exist_ok=True)
 
     url_without_query = video_url.split("?")[0]
-    url_hash = utils.md5(url_without_query)
-    video_id = f"vid-{url_hash}"
-    video_path = f"{save_dir}/{video_id}.mp4"
+    video_path = f"{save_dir}/vid-{utils.md5(url_without_query)}.mp4"
 
-    # if video already exists, return the path
+    # Reuse cached downloads.
     if os.path.exists(video_path) and os.path.getsize(video_path) > 0:
         logger.info(f"video already exists: {video_path}")
         return video_path
 
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36"
-    }
+    try:
+        with open(video_path, "wb") as f:
+            f.write(
+                requests.get(
+                    video_url, headers=UA_HEADERS, proxies=config.proxy, timeout=(60, 240)
+                ).content
+            )
+        # Only accept files that actually decode as video.
+        clip = VideoFileClip(video_path)
+        duration, fps = clip.duration, clip.fps
+        clip.close()
+        if duration > 0 and fps > 0:
+            return video_path
+    except Exception as e:
+        logger.warning(f"invalid video file: {video_path} => {str(e)}")
 
-    # if video does not exist, download it
-    with open(video_path, "wb") as f:
-        f.write(
-            requests.get(
-                video_url,
-                headers=headers,
-                proxies=config.proxy,
-                verify=False,
-                timeout=(60, 240),
-            ).content
-        )
-
-    if os.path.exists(video_path) and os.path.getsize(video_path) > 0:
-        try:
-            clip = VideoFileClip(video_path)
-            duration = clip.duration
-            fps = clip.fps
-            clip.close()
-            if duration > 0 and fps > 0:
-                return video_path
-        except Exception as e:
-            try:
-                os.remove(video_path)
-            except Exception:
-                pass
-            logger.warning(f"invalid video file: {video_path} => {str(e)}")
+    try:
+        os.remove(video_path)
+    except Exception:
+        pass
     return ""
 
 
@@ -203,31 +164,34 @@ def download_videos(
     audio_duration: float = 0.0,
     max_clip_duration: int = 5,
 ) -> List[str]:
-    valid_video_items = []
-    valid_video_urls = []
-    found_duration = 0.0
-    search_videos = search_videos_pexels
-    if source == "pixabay":
-        search_videos = search_videos_pixabay
+    search_videos = search_videos_pixabay if source == "pixabay" else search_videos_pexels
 
-    for search_term in search_terms:
-        video_items = search_videos(
-            search_term=search_term,
-            minimum_duration=max_clip_duration,
-            video_aspect=video_aspect,
+    # Search every term concurrently: pure network I/O, the single biggest
+    # wall-clock cost of material gathering.
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        results = pool.map(
+            lambda term: search_videos(
+                search_term=term,
+                minimum_duration=max_clip_duration,
+                video_aspect=video_aspect,
+            ),
+            search_terms,
         )
-        logger.info(f"found {len(video_items)} videos for '{search_term}'")
 
+    valid_video_items = []
+    valid_video_urls = set()
+    found_duration = 0.0
+    for video_items in results:
         for item in video_items:
             if item.url not in valid_video_urls:
+                valid_video_urls.add(item.url)
                 valid_video_items.append(item)
-                valid_video_urls.append(item.url)
                 found_duration += item.duration
 
     logger.info(
-        f"found total videos: {len(valid_video_items)}, required duration: {audio_duration} seconds, found duration: {found_duration} seconds"
+        f"found total videos: {len(valid_video_items)}, required duration: {audio_duration} seconds, "
+        f"found duration: {found_duration} seconds"
     )
-    video_paths = []
 
     material_directory = config.app.get("material_directory", "").strip()
     if material_directory == "task":
@@ -238,30 +202,26 @@ def download_videos(
     if video_contact_mode.value == VideoConcatMode.random.value:
         random.shuffle(valid_video_items)
 
+    # Stop once the downloaded material covers the audio duration; download
+    # up to 4 files at a time to cut wall time.
+    needed = []
     total_duration = 0.0
     for item in valid_video_items:
-        try:
-            logger.info(f"downloading video: {item.url}")
-            saved_video_path = save_video(
-                video_url=item.url, save_dir=material_directory
-            )
-            if saved_video_path:
-                logger.info(f"video saved: {saved_video_path}")
-                video_paths.append(saved_video_path)
-                seconds = min(max_clip_duration, item.duration)
-                total_duration += seconds
-                if total_duration > audio_duration:
-                    logger.info(
-                        f"total duration of downloaded videos: {total_duration} seconds, skip downloading more"
-                    )
-                    break
-        except Exception as e:
-            logger.error(f"failed to download video: {utils.to_json(item)} => {str(e)}")
+        needed.append(item)
+        total_duration += min(max_clip_duration, item.duration)
+        if total_duration > audio_duration:
+            break
+
+    video_paths = []
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        saved = pool.map(
+            lambda item: save_video(video_url=item.url, save_dir=material_directory),
+            needed,
+        )
+    for path in saved:
+        if path:
+            logger.info(f"video saved: {path}")
+            video_paths.append(path)
+
     logger.success(f"downloaded {len(video_paths)} videos")
     return video_paths
-
-
-if __name__ == "__main__":
-    download_videos(
-        "test123", ["Money Exchange Medium"], audio_duration=100, source="pixabay"
-    )

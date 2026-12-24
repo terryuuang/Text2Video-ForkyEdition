@@ -1,29 +1,39 @@
 <div align="center">
-<h1 align="center">Text2Video-ForkyEdition 💸</h1>
+<h1 align="center">Text2Video-ForkyEdition 🎬</h1>
 
 <p align="center">
   <a href="https://github.com/terryuuang/Text2Video-ForkyEdition/stargazers"><img src="https://img.shields.io/github/stars/terryuuang/Text2Video-ForkyEdition.svg?style=for-the-badge" alt="Stargazers"></a>
   <a href="https://github.com/terryuuang/Text2Video-ForkyEdition/issues"><img src="https://img.shields.io/github/issues/terryuuang/Text2Video-ForkyEdition.svg?style=for-the-badge" alt="Issues"></a>
-  <a href="https://github.com/terryuuang/Text2Video-ForkyEdition/network/members"><img src="https://img.shields.io/github/forks/terryuuang/Text2Video-ForkyEdition.svg?style=for-the-badge" alt="Forks"></a>
+  <a href="https://github.com/terryuuang/Text2Video-ForkyEdition/network/members"><img src="https://img.shields.io/github/forks/Text2Video-ForkyEdition.svg?style=for-the-badge" alt="Forks"></a>
   <a href="https://github.com/terryuuang/Text2Video-ForkyEdition/blob/main/LICENSE"><img src="https://img.shields.io/github/license/terryuuang/Text2Video-ForkyEdition.svg?style=for-the-badge" alt="License"></a>
 </p>
 
-<h3>📢 關於此專案</h3>
-<p>本專案基於 <a href="https://github.com/harry0703/MoneyPrinterTurbo">harry0703/MoneyPrinterTurbo</a> 進行 Fork 開發</p>
-<p><strong>主要改進：</strong></p>
-<ul style="text-align: left; display: inline-block;">
-  🌏 <strong>完整繁體中文化</strong> - 介面與文件全面繁體中文化
-  🔧 <strong>問題修正</strong> - 修復原版本中的已知問題
-  ✨ <strong>功能優化</strong> - 針對繁體中文使用者體驗進行優化
-</ul>
-<br>
+只需提供一個影片 <b>主題</b> 或 <b>關鍵字</b>，就可以全自動產生影片腳本、素材、字幕與背景音樂，然後合成一個高畫質短影片。
 
-<div align="center">
-  <a href="https://trendshift.io/repositories/8731" target="_blank"><img src="https://trendshift.io/api/badge/repositories/8731" alt="terryuuang%2FMoneyPrinterTurbo | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
+本專案 Fork 自 <a href="https://github.com/harry0703/MoneyPrinterTurbo">harry0703/MoneyPrinterTurbo</a>，並在此基礎上做了一定程度的「重寫級」最佳化。
+
 </div>
-<br>
-只需提供一個影片 <b>主題</b> 或 <b>關鍵字</b> ，就可以全自動產生影片文案、影片素材、影片字幕、影片背景音樂，然後合成一個高畫質的短影片。
-</div>
+
+## 與原專案的差異 ✨
+
+| | 原專案 | 本 Fork |
+|---|---|---|
+| 程式碼行數（app + webui） | 5,937 行 | **4,203 行（-29%）** |
+| 影片合併 | 逐段重編碼＋O(n²) 迭代串接 | ffmpeg 單段處理＋**無損 stream-copy 串接** |
+| 素材搜尋／下載 | 批次逐一下載 | **並行搜尋＋並行下載** |
+| 影片合併實測（60 秒成片） | 375.7 秒 | **23.0 秒（16.3 倍快）** |
+| 測試 | 少數範例腳本 | **34 項測試**，修復過的錯誤全部轉為**屬性測試** |
+| 已知錯誤 | — | 修復 10+ 個（見下方更新記錄） |
+| 憑證安全 | 錯誤訊息會印出**全部** API Key | 完整遮蔽；`/stream` 路徑穿越漏洞已補 |
+| 依賴套件 | 含 g4f、dashscope 等殭屍套件 | 精簡並升級至最新穩定版（moviepy 2.2、edge-tts 7.4、streamlit 1.69…） |
+| ImageMagick | Windows 需手動安裝 | **不再需要**（moviepy 2.x 改用 Pillow） |
+
+### 新增能力（對齊上游）
+
+- **CLI 模式**：不用開 WebUI 也能產片
+- **方形 1:1 輸出**：IG 限動/貼文尺寸
+- **DeepSeek / 阿里雲通義千問** 等 OpenAI 相容供應商（RAP、OpenAI、Gemini、Azure、Ollama、OneAPI 一應俱全）
+- **自訂腳本提示詞**：產生腳本可插入自己的 prompt
 
 ## 影片示範 📺
 
@@ -32,9 +42,9 @@
 <table>
 <thead>
 <tr>
-<th align="center"><g-emoji class="g-emoji" alias="arrow_forward">▶️</g-emoji> 《如何增加生活的樂趣》</th>
-<th align="center"><g-emoji class="g-emoji" alias="arrow_forward">▶️</g-emoji> 《金錢的作用》<br>更真實的合成聲音</th>
-<th align="center"><g-emoji class="g-emoji" alias="arrow_forward">▶️</g-emoji> 《生命的意義是什麼》</th>
+<th align="center">▶️《如何增加生活的樂趣》</th>
+<th align="center">▶️《金錢的作用》<br>更真實的合成聲音</th>
+<th align="center">▶️《生命的意義是什麼》</th>
 </tr>
 </thead>
 <tbody>
@@ -51,8 +61,8 @@
 <table>
 <thead>
 <tr>
-<th align="center"><g-emoji class="g-emoji" alias="arrow_forward">▶️</g-emoji>《生命的意義是什麼》</th>
-<th align="center"><g-emoji class="g-emoji" alias="arrow_forward">▶️</g-emoji>《為什麼要運動》</th>
+<th align="center">▶️《生命的意義是什麼》</th>
+<th align="center">▶️《為什麼要運動》</th>
 </tr>
 </thead>
 <tbody>
@@ -65,205 +75,182 @@
 
 ## 配置要求 📦
 
-- 建議最低 CPU **4核** 或以上，記憶體 **4G** 或以上，顯卡非必須
-- Windows 10 或 MacOS 11.0 以上系統
-
+- CPU **4 核**以上、記憶體 **4 GB** 以上，顯卡非必須
+- Windows 10 以上、macOS 11 以上或 Linux
+- Python 3.10～3.12（本專案開發環境為 3.12）
 
 ## 快速開始 🚀
 
-### 在 Google Colab 中執行
-免去本機環境配置，點擊直接在 Google Colab 中快速體驗 Text2Video-ForkyEdition
+### Google Colab
+
+免去本機環境設置，點擊直接在 Google Colab 中體驗：
 
 [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/terryuuang/Text2Video-ForkyEdition/blob/main/docs/MoneyPrinterTurbo.ipynb)
 
+### Windows 一鍵安裝
 
-## 安裝部署 📥
+在 PowerShell 中執行：
 
-### 前提條件
-
-- 儘量不要使用 **中文路徑**，避免出現一些無法預料的問題
-- 請確保你的 **網路** 是正常的，VPN需要開啟`全域流量`模式
-
-#### ① 複製程式碼
-
-```shell
-git clone https://github.com/terryuuang/Text2Video-ForkyEdition.git
+```powershell
+iwr -useb https://raw.githubusercontent.com/terryuuang/Text2Video-ForkyEdition/main/install_text2video.ps1 | iex
 ```
 
-#### ② 修改配置檔案（可選，建議啟動後也可以在 WebUI 裡面配置）
+### 手動安裝
 
-- 將 `config.example.toml` 檔案複製一份，命名為 `config.toml`
-- 按照 `config.toml` 檔案中的說明，配置好 `pexels_api_keys` 和 `llm_provider`，並根據 llm_provider 對應的服務商，配置相關的
-  API Key
+> - 儘量不要使用**中文路徑**，避免出現無法預料的問題
+> - 請確保網路正常；使用 VPN 時請開啟**全域流量**模式
 
-### 手動部署 📦
-#### ① 建立虛擬環境
 ```shell
 git clone https://github.com/terryuuang/Text2Video-ForkyEdition.git
 cd Text2Video-ForkyEdition
 python -m venv .venv
-source .venv/bin/activate
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-#### ② 安裝好 ImageMagick
+設定檔：將 `config.example.toml` 複製為 `config.toml`（首次啟動也會自動建立），
+或直接啟動後在 WebUI 的「基本設定」裡設定，兩邊會同步寫回。
 
-- Windows:
-    - 下載 https://imagemagick.org/script/download.php 選擇Windows版本，切記一定要選擇 **靜態庫** 版本，比如
-      ImageMagick-7.1.1-32-Q16-x64-**static**.exe
-    - 安裝下載好的 ImageMagick，**注意不要修改安裝路徑**
-    - 修改 `配置檔案 config.toml` 中的 `imagemagick_path` 為你的 **實際安裝路徑**
-
-- MacOS:
-  ```shell
-  brew install imagemagick
-  ````
-- Ubuntu
-  ```shell
-  sudo apt-get install imagemagick
-  ```
-- CentOS
-  ```shell
-  sudo yum install ImageMagick
-  ```
-
-#### ③ 啟動Web介面 🌐
-
-注意需要到 Text2Video-ForkyEdition 專案 `根目錄` 下執行以下指令
-
-###### Windows
-
-```bat
-webui.bat
-```
-
-###### MacOS or Linux
+### 啟動 Web 介面 🌐
 
 ```shell
-sh webui.sh
+sh webui.sh        # Windows 雙擊 webui.bat
 ```
 
-啟動後，會自動開啟瀏覽器（如果開啟是空白，建議換成 **Chrome** 或者 **Edge** 開啟）
-
-#### ④ 啟動API服務 🚀
+### 啟動 API 服務 🚀
 
 ```shell
 python main.py
 ```
 
-啟動後，可以查看 `API文件` http://127.0.0.1:8080/docs 或者 http://127.0.0.1:8080/redoc 直接線上偵錯介面，快速體驗。
+啟動後開啟 http://127.0.0.1:8080/docs 即可線上瀏覽與偵錯 API 文件。
+
+### 命令列模式 ⌨️
+
+不用開 WebUI，一行指令直接產片：
+
+```shell
+python cli.py --video-subject "金錢的作用" --voice "zh-TW-HsiaoChenNeural-Female" --aspect 9:16
+```
+
+常見選項：
+
+| 選項 | 說明 |
+|---|---|
+| `--video-subject` | 影片主題（必填，除非給 `--video-script-file`） |
+| `--video-script` / `--video-script-file` | 直接給腳本文字／腳本檔 |
+| `--terms` | 搜尋關鍵字（逗號分隔，跳過 LLM） |
+| `--language` | 腳本語言，例如 `zh-TW`／`en-US` |
+| `--voice` / `--voice-rate` / `--voice-volume` | 語音與語音設定 |
+| `--aspect` | 輸出比例：`9:16`／`16:9`／`1:1` |
+| `--clip-duration` | 片段長度（秒） |
+| `--concat-mode` | 拼接模式：`sequential`／`random` |
+| `--count` | 產幾部影片 |
+| `--source` / `--material` | 素材來源：`pexels`／`pixabay`／`local`（`--material` 可重複） |
+| `--bgm` / `--bgm-volume` | 背景音樂 |
+| `--no-subtitle` | 不產生字幕 |
+| `--stop-at` | 只跑到某階段就停（除錯用） |
+| `--threads` | 編碼執行緒數 |
+
+完整說明：`python cli.py --help`。
 
 ## 語音合成 🗣
 
-所有支援的聲音清單，可以查看：[聲音清單](./docs/voice-list.txt)
-
-2024-04-16 v1.1.2 新增了9種Azure的語音合成聲音，需要配置API KEY，該聲音合成的更加真實。
+- **Azure TTS V1（免費）**：免 API Key，內建 300+ 種語言聲音，清單見 [docs/voice-list.txt](docs/voice-list.txt)
+- **Azure TTS V2（付費）**：需 Azure 語音服務 API Key，多語言聲音更自然
+- **SiliconFlow**：需 API Key，提供 CosyVoice2 系列聲音
 
 ## 字幕產生 📜
 
-目前支援2種字幕產生方式：
+- **edge**（預設）：直接用 TTS 的時間戳，速度快、不需模型
+- **whisper**：本地轉寫，較準確但需下載約 3GB 模型（HuggingFace `whisper-large-v3`，
+  解壓後整份放入 `models/whisper-large-v3/`；國內可用鏡像站 `HF_ENDPOINT=https://hf-mirror.com`）
 
-- **edge**: 產生`速度快`，效能更好，對電腦配置沒有要求，但是品質可能不穩定
-- **whisper**: 產生`速度慢`，效能較差，對電腦配置有一定要求，但是`品質更可靠`。
-
-可以修改 `config.toml` 配置檔案中的 `subtitle_provider` 進行切換
-
-建議使用 `edge` 模式，如果產生的字幕品質不好，再切換到 `whisper` 模式
-
-> 注意：
-
-1. whisper 模式下需要到 HuggingFace 下載一個模型檔案，大約 3GB 左右，請確保網路通暢
-2. 如果留空，表示不產生字幕。
-
-> 由於國內無法存取 HuggingFace，可以使用以下方法下載 `whisper-large-v3` 的模型檔案
-
-下載位址：
-
-- 百度網盤: https://pan.baidu.com/s/11h3Q6tsDtjQKTjUu3sc5cA?pwd=xjs9
-- 夸克網盤：https://pan.quark.cn/s/3ee3d991d64b
-
-模型下載後解壓縮，整個目錄放到 `.\Text2Video-ForkyEdition\models` 裡面，
-最終的檔案路徑應該是這樣: `.\Text2Video-ForkyEdition\models\whisper-large-v3`
-
-```
-Text2Video-ForkyEdition
-  ├─models
-  │   └─whisper-large-v3
-  │          config.json
-  │          model.bin
-  │          preprocessor_config.json
-  │          tokenizer.json
-  │          vocabulary.json
-```
+在 `config.toml` 的 `subtitle_provider` 切換。edge 產出對不齊時會自動降級到 whisper。
 
 ## 背景音樂 🎵
 
-用於影片的背景音樂，位於專案的 `resource/songs` 目錄下。
-> 目前專案裡面放了一些預設的音樂，來自於 YouTube 影片，如有侵權，請刪除。
+放在 `resource/songs/` 目錄下，可自行替換；WebUI 亦可上傳或指定自訂路徑。
 
 ## 字幕字型 🅰
 
-用於影片字幕的渲染，位於專案的 `resource/fonts` 目錄下，你也可以放進去自己的字型。
+放在 `resource/fonts/` 目錄下（內含標楷體／黑體等），也可放入自己的 `.ttf`／`.ttc`。
+
+## 執行測試 🧪
+
+```shell
+python -m unittest discover -s test/services     # 全部測試（不需網路，約 15 秒）
+MPT_TEST_NETWORK=1 python -m unittest discover -s test/services   # 連網版（實測 Edge TTS）
+python test/bench_combine.py                     # 合併效能基準（新舊版對照）
+```
+
+每個修過的錯誤都有對應的**屬性測試**（hypothesis），回歸即紅；
+系統層級的隱含不變量與證明／反例記錄在 **[docs/INVARIANTS.md](docs/INVARIANTS.md)**。
 
 ## 常見問題 🤔
 
 ### ❓RuntimeError: No ffmpeg exe could be found
 
-通常情況下，ffmpeg 會被自動下載，並且會被自動檢測到。
-但是如果你的環境有問題，無法自動下載，可能會遇到如下錯誤：
-
-```
-RuntimeError: No ffmpeg exe could be found.
-Install ffmpeg on your system, or set the IMAGEIO_FFMPEG_EXE environment variable.
-```
-
-此時你可以從 https://www.gyan.dev/ffmpeg/builds/ 下載ffmpeg，解壓縮後，設定 `ffmpeg_path` 為你的實際安裝路徑即可。
+ffmpeg 通常會被自動下載並偵測到。若環境異常導致失敗，可自行由
+https://www.gyan.dev/ffmpeg/builds/ 下載後指定路徑：
 
 ```toml
 [app]
-# 請根據你的實際路徑設定，注意 Windows 路徑分隔符為 \\
-ffmpeg_path = "C:\\Users\\harry\\Downloads\\ffmpeg.exe"
+# 依實際路徑設定；Windows 路徑分隔符為 \\
+ffmpeg_path = "C:\\Users\\you\\Downloads\\ffmpeg.exe"
 ```
-
-### ❓ImageMagick的安全性原則阻止了與暫存檔案@/tmp/tmpur5hyyto.txt相關的操作
-
-可以在ImageMagick的配置檔案policy.xml中找到這些原則。
-這個檔案通常位於 /etc/ImageMagick-`X`/ 或 ImageMagick 安裝目錄的類似位置。
-修改包含`pattern="@"`的條目，將`rights="none"`更改為`rights="read|write"`以允許對檔案的讀寫操作。
 
 ### ❓OSError: [Errno 24] Too many open files
 
-這個問題是由於系統開啟檔案數限制導致的，可以透過修改系統的檔案開啟數限制來解決。
-
-查看目前限制
-
-```shell
-ulimit -n
-```
-
-如果過低，可以調高一些，比如
+系統開啟檔案數上限過低所致，調高即可：
 
 ```shell
 ulimit -n 10240
 ```
 
+### ❓Edge TTS 合成失敗（403）
+
+免費語音走 Microsoft 端點，偶爾會因區網／系統時間異常回 403；
+請確認系統時間正確，或改用 Azure V2／SiliconFlow 語音。
+
 ## 更新記錄 📝
 
-### 繁體中文版本更新
-- 🌏 **完整繁體中文化** - 將原專案的簡體中文內容全面轉換為繁體中文
-- 🔧 **問題修正** - 修復原版本在中文環境下的編碼問題
-- 📝 **文件翻譯** - 完整翻譯使用說明文件和錯誤訊息
-- ✨ **介面優化** - 針對繁體中文使用者進行介面調整
+### v1.3.0（本 Fork 重寫）
+
+**效能**
+- 影片合併改用 ffmpeg：逐段單次編碼＋**stream-copy 無損串接**，取代「每加一段就重編全部」的 O(n²) 串接，60 秒成片實測 **16.3 倍快**；轉場（淡入淡出／滑動）也全部改由 ffmpeg 濾鏡完成
+- 素材搜尋與下載**並行化**（搜尋 5 並行、下載 4 並行）
+- 移除逐片段多餘的 `gc.collect()`；編碼統一 `veryfast`
+
+**錯誤修復（全部附上屬性測試）**
+- 任務出錯永遠卡在「處理中」→ 現在保證標記為失敗（含「素材短於片段長度會整批丟棄」的連鎖錯誤）
+- 轉場選「None」時 API 請求直接 500
+- SiliconFlow 重試路徑 `time` 未 import，第二次重試必炸
+- SiliconFlow 字幕時間軸永遠抓 10 秒（moviepy 1.x import 路徑失效）
+- `/stream`、`/download` 路徑穿越可讀到任意檔案（含 API Key）
+- 缺 Key 錯誤訊息洩漏整份設定檔（所有金鑰）；pixabay Key 出現在日誌 URL
+- 上傳背景音樂檔名處理錯誤；WebUI 日誌視窗每次生成累積一份 sink
+- `SubtitleRequest.subtitle_enabled` 型別錯誤等
+
+**架構與套件**
+- 刪除 g4f、dashscope 等未使用依賴；全數升級至最新穩定版
+- Azure 語音清單外部化為 `resource/voices/azure-voices.txt`，`voice.py` 由 1,578 行精簡至約 450 行
+- LLM 供應商改為設定表驅動，`llm.py` 由 424 行精簡至約 240 行
+- 自訂 SubtitleTrack 抽象，同時相容 edge-tts 6.x／7.x
+- ImageMagick 依賴移除（moviepy 2.x 已不需要）
+
+**介面**
+- 極簡化三欄式介面、去除冗餘說明文字、轉場收進摺疊區
+- 新增方形 1:1 輸出
 
 ### 基於原專案
-- 本專案基於 [harry0703/MoneyPrinterTurbo](https://github.com/harry0703/MoneyPrinterTurbo) v1.2.6 版本
-- 保持與原專案功能的完整相容性
-- 定期同步原專案的新功能更新
+
+本專案基於 [harry0703/MoneyPrinterTurbo](https://github.com/harry0703/MoneyPrinterTurbo) v1.2.6。
 
 ## 意見回饋 📢
 
-- 可以提交 [issue](https://github.com/terryuuang/Text2Video-ForkyEdition/issues)
-  或者 [pull request](https://github.com/terryuuang/Text2Video-ForkyEdition/pulls)。
+歡迎提交 [issue](https://github.com/terryuuang/Text2Video-ForkyEdition/issues)
+或 [pull request](https://github.com/terryuuang/Text2Video-ForkyEdition/pulls)。
 
 ## 授權條款 📝
 

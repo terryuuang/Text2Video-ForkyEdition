@@ -5,7 +5,7 @@ from typing import Any, List, Optional, Union
 import pydantic
 from pydantic import BaseModel
 
-# 忽略 Pydantic 的特定警告
+# Silence a noisy Pydantic warning specific to this model hierarchy.
 warnings.filterwarnings(
     "ignore",
     category=UserWarning,
@@ -122,7 +122,7 @@ class SubtitleRequest(BaseModel):
     stroke_color: Optional[str] = "#000000"
     stroke_width: float = 1.5
     video_source: Optional[str] = "local"
-    subtitle_enabled: Optional[str] = "true"
+    subtitle_enabled: Optional[bool] = True
 
 
 class AudioRequest(BaseModel):
@@ -142,13 +142,15 @@ class VideoScriptParams:
     {
       "video_subject": "春天的花海",
       "video_language": "",
-      "paragraph_number": 1
+      "paragraph_number": 1,
+      "custom_prompt": ""
     }
     """
 
     video_subject: Optional[str] = "春天的花海"
     video_language: Optional[str] = ""
     paragraph_number: Optional[int] = 1
+    custom_prompt: Optional[str] = ""
 
 
 class VideoTermsParams:

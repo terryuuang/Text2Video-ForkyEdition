@@ -4,7 +4,7 @@ import pathlib
 import shutil
 from typing import Union
 
-from fastapi import BackgroundTasks, Depends, Path, Request, UploadFile
+from fastapi import BackgroundTasks, Depends, Path, Query, Request, UploadFile
 from fastapi.params import File
 from fastapi.responses import FileResponse, StreamingResponse
 from loguru import logger
@@ -30,7 +30,7 @@ from app.services import state as sm
 from app.services import task as tm
 from app.utils import utils
 
-# 認證相依性項目
+# Authentication dependency
 # router = new_router(dependencies=[Depends(base.verify_token)])
 router = new_router()
 
@@ -42,7 +42,7 @@ _redis_password = config.app.get("redis_password", None)
 _max_concurrent_tasks = config.app.get("max_concurrent_tasks", 5)
 
 redis_url = f"redis://:{_redis_password}@{_redis_host}:{_redis_port}/{_redis_db}"
-# 根據設定選擇合適的任務管理器
+# Pick the task manager backend based on configuration.
 if _enable_redis:
     task_manager = RedisTaskManager(
         max_concurrent_tasks=_max_concurrent_tasks, redis_url=redis_url
@@ -93,8 +93,6 @@ def create_task(
         raise HttpException(
             task_id=task_id, status_code=400, message=f"{request_id}: {str(e)}"
         )
-
-from fastapi import Query
 
 @router.get("/tasks", response_model=TaskQueryResponse, summary="Get all tasks")
 def get_all_tasks(request: Request, page: int = Query(1, ge=1), page_size: int = Query(10, ge=1)):
@@ -206,13 +204,12 @@ def get_bgm_list(request: Request):
 )
 def upload_bgm_file(request: Request, file: UploadFile = File(...)):
     request_id = base.get_task_id(request)
-    # check file ext
-    if file.filename.endswith("mp3"):
-        song_dir = utils.song_dir()
-        save_path = os.path.join(song_dir, file.filename)
-        # save file
+    # Only plain *.mp3 filenames, and never let the client pick a path.
+    filename = os.path.basename(file.filename or "")
+    if filename.lower().endswith(".mp3"):
+        save_path = os.path.join(utils.song_dir(), filename)
         with open(save_path, "wb+") as buffer:
-            # If the file already exists, it will be overwritten
+            # An existing file with the same name is overwritten.
             file.file.seek(0)
             buffer.write(file.file.read())
         response = {"file": save_path}
@@ -223,10 +220,26 @@ def upload_bgm_file(request: Request, file: UploadFile = File(...)):
     )
 
 
+def _safe_task_file(request: Request, file_path: str) -> str:
+    """Resolve a task-relative file, refusing anything outside the tasks dir.
+
+    Without the containment check, `../config.toml` would expose arbitrary
+    files (including API keys) through this public endpoint.
+    """
+    tasks_dir = os.path.realpath(utils.task_dir())
+    full_path = os.path.realpath(os.path.join(tasks_dir, file_path))
+    if not full_path.startswith(tasks_dir + os.sep) or not os.path.isfile(full_path):
+        raise HttpException(
+            task_id=base.get_task_id(request),
+            status_code=404,
+            message="file not found",
+        )
+    return full_path
+
+
 @router.get("/stream/{file_path:path}")
 async def stream_video(request: Request, file_path: str):
-    tasks_dir = utils.task_dir()
-    video_path = os.path.join(tasks_dir, file_path)
+    video_path = _safe_task_file(request, file_path)
     range_header = request.headers.get("Range")
     video_size = os.path.getsize(video_path)
     start, end = 0, video_size - 1
@@ -267,14 +280,8 @@ async def stream_video(request: Request, file_path: str):
 
 @router.get("/download/{file_path:path}")
 async def download_video(_: Request, file_path: str):
-    """
-    download video
-    :param _: Request request
-    :param file_path: video file path, eg: /cd1727ed-3473-42a2-a7da-4faafafec72b/final-1.mp4
-    :return: video file
-    """
-    tasks_dir = utils.task_dir()
-    video_path = os.path.join(tasks_dir, file_path)
+    """Download a generated video, e.g. /download/<task_id>/final-1.mp4."""
+    video_path = _safe_task_file(_, file_path)
     file_path = pathlib.Path(video_path)
     filename = file_path.stem
     extension = file_path.suffix

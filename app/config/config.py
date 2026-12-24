@@ -56,21 +56,18 @@ ui = _cfg.get(
 
 hostname = socket.gethostname()
 
-log_level = _cfg.get("log_level", "DEBUG")
+log_level = _cfg.get("log_level", "INFO")
 listen_host = _cfg.get("listen_host", "0.0.0.0")
 listen_port = _cfg.get("listen_port", 8080)
-project_name = _cfg.get("project_name", "MoneyPrinterTurbo")
+project_name = _cfg.get("project_name", "Text2Video-ForkyEdition")
 project_description = _cfg.get(
     "project_description",
     "<a href='https://github.com/terryuuang/Text2Video-ForkyEdition'>https://github.com/terryuuang/Text2Video-ForkyEdition</a>",
 )
-project_version = _cfg.get("project_version", "1.2.6")
+project_version = _cfg.get("project_version", "1.3.0")
 reload_debug = False
 
-imagemagick_path = app.get("imagemagick_path", "")
-if imagemagick_path and os.path.isfile(imagemagick_path):
-    os.environ["IMAGEMAGICK_BINARY"] = imagemagick_path
-
+# moviepy/imageio picks up the configured ffmpeg through this env var.
 ffmpeg_path = app.get("ffmpeg_path", "")
 if ffmpeg_path and os.path.isfile(ffmpeg_path):
     os.environ["IMAGEIO_FFMPEG_EXE"] = ffmpeg_path

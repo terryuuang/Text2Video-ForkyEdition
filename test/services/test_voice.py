@@ -1,107 +1,102 @@
-import asyncio
-import unittest
+"""Voice service tests. Only the network-free ones run by default;
+network tests skip cleanly when Edge TTS or keys are unavailable."""
+
 import os
 import sys
+import unittest
 from pathlib import Path
 
-# add project root to python path
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
-from app.utils import utils
 from app.services import voice as vs
+from app.utils import utils
 
-temp_dir = utils.storage_dir("temp")
 
-text_en = """
-What is the meaning of life? 
-This question has puzzled philosophers, scientists, and thinkers of all kinds for centuries. 
-Throughout history, various cultures and individuals have come up with their interpretations and beliefs around the purpose of life. 
-Some say it's to seek happiness and self-fulfillment, while others believe it's about contributing to the welfare of others and making a positive impact in the world. 
-Despite the myriad of perspectives, one thing remains clear: the meaning of life is a deeply personal concept that varies from one person to another. 
-It's an existential inquiry that encourages us to reflect on our values, desires, and the essence of our existence.
-"""
+class TestVoiceCatalog(unittest.TestCase):
+    def test_azure_voices_loaded_from_resource(self):
+        voices = vs.get_all_azure_voices()
+        self.assertGreater(len(voices), 100)
+        self.assertTrue(all("-" in v for v in voices))
+        self.assertTrue(any(v == "zh-TW-HsiaoChenNeural-Female" for v in voices))
 
-text_zh = """
-预计未来3天深圳冷空气活动频繁，未来两天持续阴天有小雨，出门带好雨具；
-10-11日持续阴天有小雨，日温差小，气温在13-17℃之间，体感阴凉；
-12日天气短暂好转，早晚清凉；
-"""
+    def test_filter_locals(self):
+        tw = vs.get_all_azure_voices(filter_locals="zh-TW")
+        self.assertTrue(tw and all(v.startswith("zh-TW") for v in tw))
 
-voice_rate=1.0
-voice_volume=1.0
-                    
-class TestVoiceService(unittest.TestCase):
-    def setUp(self):
-        self.loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(self.loop)
-    
-    def tearDown(self):
-        self.loop.close()
-    
-    def test_siliconflow(self):
-        voice_name = "siliconflow:FunAudioLLM/CosyVoice2-0.5B:alex-Male"
-        voice_name = vs.parse_voice_name(voice_name)
-        
-        async def _do():
-            parts = voice_name.split(":")
-            if len(parts) >= 3:
-                model = parts[1]
-                # 移除性别后缀，例如 "alex-Male" -> "alex"
-                voice_with_gender = parts[2]
-                voice = voice_with_gender.split("-")[0]
-                # 构建完整的voice参数，格式为 "model:voice"
-                full_voice = f"{model}:{voice}"
-                voice_file = f"{temp_dir}/tts-siliconflow-{voice}.mp3"
-                subtitle_file = f"{temp_dir}/tts-siliconflow-{voice}.srt"
-                sub_maker = vs.siliconflow_tts(
-                    text=text_zh, model=model, voice=full_voice, voice_file=voice_file, voice_rate=voice_rate, voice_volume=voice_volume
-                )
-                if not sub_maker:
-                    self.fail("siliconflow tts failed")
-                vs.create_subtitle(sub_maker=sub_maker, text=text_zh, subtitle_file=subtitle_file)
-                audio_duration = vs.get_audio_duration(sub_maker)
-                print(f"voice: {voice_name}, audio duration: {audio_duration}s")
-            else:
-                self.fail("siliconflow invalid voice name")
+    def test_v2_split(self):
+        all_voices = vs.get_all_azure_voices()
+        v2 = [v for v in all_voices if "V2" in v]
+        self.assertTrue(v2)
+        for v in v2:
+            self.assertTrue(vs.is_azure_v2_voice(v))
+        for v in all_voices:
+            if "V2" not in v:
+                self.assertEqual(vs.is_azure_v2_voice(v), "")
 
-        self.loop.run_until_complete(_do())
-    
+    def test_siliconflow_catalog(self):
+        voices = vs.get_siliconflow_voices()
+        self.assertTrue(voices and all(v.startswith("siliconflow:") for v in voices))
+
+
+class TestVoiceRouting(unittest.TestCase):
+    def test_parse_and_is_checks(self):
+        self.assertEqual(vs.parse_voice_name("zh-CN-XiaoyiNeural-Female"), "zh-CN-XiaoyiNeural")
+        self.assertTrue(vs.is_siliconflow_voice("siliconflow:m:v-Male"))
+        self.assertFalse(vs.is_siliconflow_voice("zh-CN-XiaoyiNeural-Female"))
+        self.assertEqual(vs.is_azure_v2_voice("en-US-AvaMultilingualNeural-V2-Female"), "en-US-AvaMultilingualNeural")
+
+    def test_siliconflow_without_api_key_returns_none(self):
+        # Must not raise (regression: NameError from unimported `time`).
+        from app.config import config
+
+        saved = config.app.get("siliconflow_api_key", "")
+        config.app["siliconflow_api_key"] = ""
+        try:
+            result = vs.tts("你好", "siliconflow:m:v-Male", 1.0, "/tmp/nonexistent.mp3")
+            self.assertIsNone(result)
+        finally:
+            config.app["siliconflow_api_key"] = saved
+
+    def test_siliconflow_malformed_name_returns_none(self):
+        self.assertIsNone(vs.tts("hi", "siliconflow:onlyone", 1.0, "/tmp/nonexistent.mp3"))
+
+
+class TestSubtitleBuilding(unittest.TestCase):
+    def test_create_subtitle_from_fake_track(self):
+        text = "第一句話。第二句話。第三句話。"
+        lines = utils.split_string_by_punctuations(text)
+        self.assertEqual(len(lines), 3)
+
+        track = vs.SubtitleTrack()
+        # One word-boundary event per character, 100ms apart (1e6 = 100ns ticks).
+        for i, ch in enumerate(text):
+            if ch in "。":
+                continue
+            track.add(i * 1_000_000, (i + 1) * 1_000_000, ch)
+
+        out = os.path.join(utils.storage_dir("temp", create=True), "test-sub.srt")
+        vs.create_subtitle(track, text, out)
+        self.assertTrue(os.path.exists(out))
+        with open(out, encoding="utf-8") as f:
+            content = f.read()
+        self.assertIn("第一句話", content)
+        self.assertIn("00:00:00,000 --> ", content)
+        os.remove(out)
+
+
+@unittest.skipUnless(
+    os.environ.get("MPT_TEST_NETWORK") == "1", "set MPT_TEST_NETWORK=1 to hit Edge TTS"
+)
+class TestEdgeTtsNetwork(unittest.TestCase):
     def test_azure_tts_v1(self):
-        voice_name = "zh-CN-XiaoyiNeural-Female"
-        voice_name = vs.parse_voice_name(voice_name)
-        print(voice_name)
-        
-        voice_file = f"{temp_dir}/tts-azure-v1-{voice_name}.mp3"
-        subtitle_file = f"{temp_dir}/tts-azure-v1-{voice_name}.srt"
-        sub_maker = vs.azure_tts_v1(
-            text=text_zh, voice_name=voice_name, voice_file=voice_file, voice_rate=voice_rate
-        )
-        if not sub_maker:
-            self.fail("azure tts v1 failed")
-        vs.create_subtitle(sub_maker=sub_maker, text=text_zh, subtitle_file=subtitle_file)
-        audio_duration = vs.get_audio_duration(sub_maker)
-        print(f"voice: {voice_name}, audio duration: {audio_duration}s")
+        import asyncio
 
-    def test_azure_tts_v2(self):
-        voice_name = "zh-CN-XiaoxiaoMultilingualNeural-V2-Female"
-        voice_name = vs.parse_voice_name(voice_name)
-        print(voice_name)
+        text = "這是一段測試語音合成的範例文字。"
+        voice_file = os.path.join(utils.storage_dir("temp", create=True), "tts-v1.mp3")
+        sub_maker = vs.azure_tts_v1(text, "zh-TW-HsiaoChenNeural", 1.0, voice_file)
+        self.assertIsNotNone(sub_maker)
+        self.assertGreater(vs.get_audio_duration(sub_maker), 0)
 
-        async def _do():
-            voice_file = f"{temp_dir}/tts-azure-v2-{voice_name}.mp3"
-            subtitle_file = f"{temp_dir}/tts-azure-v2-{voice_name}.srt"
-            sub_maker = vs.azure_tts_v2(
-                text=text_zh, voice_name=voice_name, voice_file=voice_file
-            )
-            if not sub_maker:
-                self.fail("azure tts v2 failed")
-            vs.create_subtitle(sub_maker=sub_maker, text=text_zh, subtitle_file=subtitle_file)
-            audio_duration = vs.get_audio_duration(sub_maker)
-            print(f"voice: {voice_name}, audio duration: {audio_duration}s")
-
-        self.loop.run_until_complete(_do())
 
 if __name__ == "__main__":
-    # python -m unittest test.services.test_voice.TestVoiceService.test_azure_tts_v1
-    # python -m unittest test.services.test_voice.TestVoiceService.test_azure_tts_v2
-    unittest.main() 
+    unittest.main()
