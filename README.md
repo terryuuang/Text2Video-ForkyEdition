@@ -23,7 +23,7 @@
 | 影片合併：60 秒旁白 | 375.7 秒 | 23.0 秒（16.3 倍） |
 | 渲染管線 | moviepy＋ImageMagick | 純 ffmpeg 單趟；能不重編碼處皆 stream copy |
 | 素材搜尋／下載 | 依序 | 並行 |
-| 測試 | 範例腳本 | 40 項；修過的錯誤全部以屬性測試釘住 |
+| 測試 | 範例腳本 | 43 項；修過的錯誤全部以屬性測試釘住 |
 | 憑證與路徑安全 | API Key 會印入日誌；`/stream` 可路徑穿越 | 已遮蔽、已修補 |
 | 依賴 | 含 g4f、dashscope 等 | 精簡升級；移除 moviepy／ImageMagick，Redis 改為選用 |
 
@@ -39,21 +39,23 @@
 
 ## 影片示範
 
+腳本、語音、字幕、素材與混音全部由本專案自動生成（素材採 Wikimedia Commons CC 授權）。
+
 ### 直式 9:16
 
 <table>
 <thead>
 <tr>
-<th align="center">《如何增加生活的樂趣》</th>
-<th align="center">《金錢的作用》<br>更真實的合成聲音</th>
-<th align="center">《生命的意義是什麼》</th>
+<th align="center">《AI 會取代你嗎》</th>
+<th align="center">《為什麼醫生總勸你運動》</th>
+<th align="center">《極簡生活》</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td align="center"><video src="https://github.com/terryuuang/Text2Video-ForkyEdition/assets/4928832/a84d33d5-27a2-4aba-8fd0-9fb2bd91c6a6"></video></td>
-<td align="center"><video src="https://github.com/terryuuang/Text2Video-ForkyEdition/assets/4928832/af2f3b0b-002e-49fe-b161-18ba91c055e8"></video></td>
-<td align="center"><video src="https://github.com/terryuuang/Text2Video-ForkyEdition/assets/4928832/112c9564-d52b-4472-99ad-970b75f66476"></video></td>
+<td align="center"><video src="https://github.com/terryuuang/Text2Video-ForkyEdition/releases/download/v1.3-demos/ai.mp4"></video></td>
+<td align="center"><video src="https://github.com/terryuuang/Text2Video-ForkyEdition/releases/download/v1.3-demos/fitness.mp4"></video></td>
+<td align="center"><video src="https://github.com/terryuuang/Text2Video-ForkyEdition/releases/download/v1.3-demos/minimal.mp4"></video></td>
 </tr>
 </tbody>
 </table>
@@ -63,14 +65,14 @@
 <table>
 <thead>
 <tr>
-<th align="center">《生命的意義是什麼》</th>
-<th align="center">《為什麼要運動》</th>
+<th align="center">《世界的彼端》</th>
+<th align="center">《金錢的邏輯》</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td align="center"><video src="https://github.com/terryuuang/Text2Video-ForkyEdition/assets/4928832/346ebb15-c55f-47a9-a653-114f08bb8073"></video></td>
-<td align="center"><video src="https://github.com/terryuuang/Text2Video-ForkyEdition/assets/4928832/271f2fae-8283-44a0-8aa0-0ed8f9a6fa87"></video></td>
+<td align="center"><video src="https://github.com/terryuuang/Text2Video-ForkyEdition/releases/download/v1.3-demos/travel.mp4"></video></td>
+<td align="center"><video src="https://github.com/terryuuang/Text2Video-ForkyEdition/releases/download/v1.3-demos/money.mp4"></video></td>
 </tr>
 </tbody>
 </table>
@@ -238,16 +240,18 @@ ulimit -n 10240
 - 任務出錯永遠卡在「處理中」
 - 預設參數直達 `combine_videos` 即崩潰（pydantic 不驗證預設值，`video_concat_mode` 為純字串）
 - Whisper 降級鏈驗證邏輯誤刪正確的字幕檔
-- 對 mp3 用 `VideoFileClip` 探時長必錯 統一 ffprobe
+- 對 mp3 用 `VideoFileClip` 探時長必錯，統一改用 ffprobe
 - 轉場選 None 時 API 500；SiliconFlow 重試 `time` 未 import；SiliconFlow 字幕時間軸恆 10 秒
 - `/stream`、`/download` 路徑穿越；缺 Key 錯誤訊息洩漏全部金鑰；pixabay Key 出現在日誌
 - 上傳 BGM 檔名處理錯誤；WebUI 日誌 sink 累積；`SubtitleRequest.subtitle_enabled` 型別錯誤
+- edge-tts 7.x 預設改 SentenceBoundary，導致所有合成零字幕（現明確請求 WordBoundary，並相容兩種 chunk）
+- JPEG 素材被 ffprobe 探成 0.04 秒「影片」而閃一幀（≤0.5s 一律按靜態圖做 Ken-Burns）
 
 **架構與依賴**
 - runtime 只剩 ffmpeg＋Pillow：moviepy、ImageMagick 全數移除
 - 刪除 g4f、dashscope 等未使用依賴；其餘升級至最新穩定版
 - Redis 改為選用（預設記憶體模式不需 `redis` 套件）
-- `voice.py` 1,578約 450 行；`llm.py` 424約 240 行（供應商設定表驅動）
+- `voice.py` 1,578 行降到約 450 行；`llm.py` 424 行降到約 240 行（供應商設定表驅動）
 - SubtitleTrack 抽象同時相容 edge-tts 6.x／7.x
 
 **介面**

@@ -241,3 +241,20 @@ D = 主影片時長，故音訊流有限且止於 D；影片流本身就是 D。
 
 **測試**：`TestFusedRender`（輸出解析度／時長／字幕時窗雙向檢驗）＋
 `python test/bench_render.py` 的像素忠實性列（兩趟 vs 融合同點白像素數）。
+
+## I15. 靜態圖／影片判定（Still vs Video）
+
+**宣稱**：`preprocess_video` 餵進拼接管線的「影片」都有真實影格序列；
+靜態圖一律先轉成 `clip_duration` 長的 zoompan 片段。
+
+**反例（舊不變量的破滅）**：直覺不變量「ffprobe 探測成功 ⇒ 這是影片」是錯的。
+image2 demuxer 把 JPEG 報成 1 影格、25fps、duration=0.04s 的「影片」，
+舊程式碼據此放行，靜態圖在成片裡只閃一幀（PNG 因 duration=N/A 走例外路徑，
+測試資源恰好全是 PNG，所以測試全綠卻漏掉真實 JPEG）。
+
+**修正後的不變量**：`get_video_media_info` 成功且 duration > 0.5s ⇒ 真影片；
+否則（探測失敗或 ≤0.5s）能經 PIL 解碼者一律視為靜態圖轉 zoompan。0.5s 遠大於
+任何單影格回報（≤0.04s at ≤125fps）、又小於任何合理素材片段。∎
+
+**測試**：`test_preprocess_video_jpeg_probe_004s_becomes_full_clip`
+（隨機噪點 JPEG 先斷言 0.04s 探測形狀，再斷言產出 ≈clip_duration 的片段）。
