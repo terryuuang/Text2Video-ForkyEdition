@@ -41,6 +41,8 @@
 
 腳本、語音、字幕、素材與混音全部由本專案自動生成（素材採 Wikimedia Commons CC 授權）。
 
+下表為開頭片段循環預覽，點擊播放含語音與背景音樂的完整成片。
+
 ### 直式 9:16
 
 <table>
@@ -53,9 +55,9 @@
 </thead>
 <tbody>
 <tr>
-<td align="center"><video src="https://github.com/terryuuang/Text2Video-ForkyEdition/releases/download/v1.3-demos/ai.mp4"></video></td>
-<td align="center"><video src="https://github.com/terryuuang/Text2Video-ForkyEdition/releases/download/v1.3-demos/fitness.mp4"></video></td>
-<td align="center"><video src="https://github.com/terryuuang/Text2Video-ForkyEdition/releases/download/v1.3-demos/minimal.mp4"></video></td>
+<td align="center"><a href="https://github.com/terryuuang/Text2Video-ForkyEdition/releases/download/v1.3-demos/ai.mp4"><img src="docs/demos/ai.webp" width="240" alt="ai 示範片段"></a></td>
+<td align="center"><a href="https://github.com/terryuuang/Text2Video-ForkyEdition/releases/download/v1.3-demos/fitness.mp4"><img src="docs/demos/fitness.webp" width="240" alt="fitness 示範片段"></a></td>
+<td align="center"><a href="https://github.com/terryuuang/Text2Video-ForkyEdition/releases/download/v1.3-demos/minimal.mp4"><img src="docs/demos/minimal.webp" width="240" alt="minimal 示範片段"></a></td>
 </tr>
 </tbody>
 </table>
@@ -71,8 +73,8 @@
 </thead>
 <tbody>
 <tr>
-<td align="center"><video src="https://github.com/terryuuang/Text2Video-ForkyEdition/releases/download/v1.3-demos/travel.mp4"></video></td>
-<td align="center"><video src="https://github.com/terryuuang/Text2Video-ForkyEdition/releases/download/v1.3-demos/money.mp4"></video></td>
+<td align="center"><a href="https://github.com/terryuuang/Text2Video-ForkyEdition/releases/download/v1.3-demos/travel.mp4"><img src="docs/demos/travel.webp" width="340" alt="travel 示範片段"></a></td>
+<td align="center"><a href="https://github.com/terryuuang/Text2Video-ForkyEdition/releases/download/v1.3-demos/money.mp4"><img src="docs/demos/money.webp" width="340" alt="money 示範片段"></a></td>
 </tr>
 </tbody>
 </table>
