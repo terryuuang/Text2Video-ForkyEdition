@@ -18,10 +18,12 @@
 
 | | 原專案 | 本 Fork |
 |---|---|---|
-| 程式碼行數（app + webui） | 5,937 行 | **4,203 行（-29%）** |
+| 程式碼行數（app + webui） | 5,937 行 | **4,388 行（-26%）** |
 | 影片合併 | 逐段重編碼＋O(n²) 迭代串接 | ffmpeg 單段處理＋**無損 stream-copy 串接** |
 | 素材搜尋／下載 | 批次逐一下載 | **並行搜尋＋並行下載** |
 | 影片合併實測（60 秒成片） | 375.7 秒 | **23.0 秒（16.3 倍快）** |
+| 最終渲染實測（60 秒＋25 條字幕＋BGM） | 220.0 秒 | **20.7 秒（10.6 倍快）** |
+| 純計算階段合計（合併＋渲染） | 595.7 秒 | **43.7 秒（約 13.6 倍快）** |
 | 測試 | 少數範例腳本 | **34 項測試**，修復過的錯誤全部轉為**屬性測試** |
 | 已知錯誤 | — | 修復 10+ 個（見下方更新記錄） |
 | 憑證安全 | 錯誤訊息會印出**全部** API Key | 完整遮蔽；`/stream` 路徑穿越漏洞已補 |
@@ -72,6 +74,10 @@
 </tr>
 </tbody>
 </table>
+
+## 介面一覽 🖥
+
+![WebUI](docs/webui-v13.png)
 
 ## 配置要求 📦
 
@@ -179,9 +185,10 @@ python cli.py --video-subject "金錢的作用" --voice "zh-TW-HsiaoChenNeural-F
 ## 執行測試 🧪
 
 ```shell
-python -m unittest discover -s test/services     # 全部測試（不需網路，約 15 秒）
+python -m unittest discover -s test/services     # 全部測試（不需網路，約 20 秒）
 MPT_TEST_NETWORK=1 python -m unittest discover -s test/services   # 連網版（實測 Edge TTS）
 python test/bench_combine.py                     # 合併效能基準（新舊版對照）
+python test/bench_render.py                      # 渲染效能基準（新舊版對照）
 ```
 
 每個修過的錯誤都有對應的**屬性測試**（hypothesis），回歸即紅；
@@ -219,6 +226,7 @@ ulimit -n 10240
 
 **效能**
 - 影片合併改用 ffmpeg：逐段單次編碼＋**stream-copy 無損串接**，取代「每加一段就重編全部」的 O(n²) 串接，60 秒成片實測 **16.3 倍快**；轉場（淡入淡出／滑動）也全部改由 ffmpeg 濾鏡完成
+- 最終渲染（字幕＋語音＋BGM）改為**單趟 ffmpeg**：字幕先用 Pillow 精確繪製成圖片，再以 `overlay`＋時間窗燒錄，音訊在同程序內完成音量／迴圈／淡出／混音；關閉字幕時影片軌直接 **stream copy 零重編碼**。60 秒成片實測 **10.6 倍快**（moviepy 合成 220s → 20.7s）
 - 素材搜尋與下載**並行化**（搜尋 5 並行、下載 4 並行）
 - 移除逐片段多餘的 `gc.collect()`；編碼統一 `veryfast`
 

@@ -139,5 +139,81 @@ class TestCombineVideos(unittest.TestCase):
         clip.close()
 
 
+class TestGenerateVideo(unittest.TestCase):
+    """The ffmpeg single-pass renderer (subtitles burned via overlay cues)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.video = os.path.join(cls.tmp, "v.mp4")
+        cls.audio = os.path.join(cls.tmp, "a.mp3")
+        cls.srt = os.path.join(cls.tmp, "s.srt")
+        subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+             "testsrc2=size=1080x1920:rate=30:duration=6",
+             "-c:v", "libx264", "-preset", "veryfast", cls.video],
+            check=True,
+        )
+        make_audio(cls.audio, 5)
+        with open(cls.srt, "w", encoding="utf-8") as f:
+            f.write(
+                "1\n00:00:01,000 --> 00:00:03,000\n第一句字幕測試\n\n"
+                "2\n00:00:04,000 --> 00:00:05,000\n第二句字幕\n\n"
+            )
+
+    def _white_pixels(self, video_file, ts):
+        frame = os.path.join(self.tmp, "frame.png")
+        subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", "-ss", str(ts), "-i", video_file,
+             "-frames:v", "1", frame],
+            check=True,
+        )
+        from PIL import Image
+
+        img = Image.open(frame).convert("L").crop((0, 1600, 1080, 1920))
+        return sum(1 for px in img.getdata() if px > 230)
+
+    def test_render_with_subtitles(self):
+        from app.models.schema import VideoParams
+
+        out = os.path.join(self.tmp, "out.mp4")
+        params = VideoParams(video_subject="x", video_aspect=VideoAspect.portrait)
+        params.bgm_type = ""
+        vd.generate_video(self.video, self.audio, self.srt, out, params)
+
+        # Duration equals the video (audio padded), with an aac track.
+        from moviepy import VideoFileClip
+
+        clip = VideoFileClip(out)
+        self.assertAlmostEqual(clip.duration, 6.0, delta=0.3)
+        clip.close()
+        streams = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0", out],
+            capture_output=True, text=True,
+        ).stdout
+        self.assertIn("h264", streams)
+        self.assertIn("aac", streams)
+
+        # Cue text is visible inside its window and gone between cues.
+        self.assertGreater(self._white_pixels(out, 2.0), 500)
+        self.assertLess(self._white_pixels(out, 3.6), 50)
+        self.assertGreater(self._white_pixels(out, 4.5), 500)
+
+    def test_render_without_subtitles_is_stream_copy(self):
+        from app.models.schema import VideoParams
+
+        out = os.path.join(self.tmp, "copy.mp4")
+        params = VideoParams(video_subject="x")
+        params.subtitle_enabled = False
+        params.bgm_type = ""
+        vd.generate_video(self.video, self.audio, "", out, params)
+        packets = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v", "-count_packets",
+             "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", out],
+            capture_output=True, text=True,
+        ).stdout.strip()
+        self.assertEqual(packets, "180")  # 6s * 30fps, bit-for-bit the same frames
+
+
 if __name__ == "__main__":
     unittest.main()

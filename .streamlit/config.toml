@@ -1,0 +1,11 @@
+# Shipped UI theme: neutral accent, soft surfaces, rounded controls.
+[theme]
+base = "light"
+primaryColor = "#4F46E5"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F7F8FA"
+textColor = "#1A1A2E"
+font = "sans-serif"
+
+[browser]
+gatherUsageStats = false

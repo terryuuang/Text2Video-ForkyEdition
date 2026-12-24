@@ -41,6 +41,14 @@ st.markdown(
     """
     <style>
     h1 { padding-top: 0 !important; }
+    [data-testid="stDeployButton"], [data-testid="stToolbarDeploy"],
+    header [data-testid="stButton"] > button[kind="secondary"] { visibility: hidden; }
+    [data-testid="stDeployButtonContainer"] { display: none; }
+    /* Give white/black color swatches a visible edge. */
+    [type="color"] + div, [data-testid="stColorPickerButtonDropdownDisplayColor"] {
+        border: 1px solid rgba(120, 120, 120, 0.45) !important;
+        border-radius: 6px;
+    }
     </style>
     """,
     unsafe_allow_html=True,

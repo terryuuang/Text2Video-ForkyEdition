@@ -26,3 +26,7 @@ node_modules
 
 venv/
 .venv
+# Ship the theme, ignore local overrides
+!/.streamlit/
+/.streamlit/*
+!/.streamlit/config.toml

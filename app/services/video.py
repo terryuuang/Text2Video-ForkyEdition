@@ -4,6 +4,7 @@ import os
 import random
 import shutil
 import subprocess
+import tempfile
 from typing import List
 
 from loguru import logger
@@ -18,7 +19,7 @@ from moviepy import (
     afx,
 )
 from moviepy.video.tools.subtitles import SubtitlesClip
-from PIL import ImageFont
+from PIL import Image, ImageDraw, ImageFont
 
 from app.models import const
 from app.models.schema import (
@@ -461,6 +462,160 @@ def wrap_text(text, max_width, font="Arial", fontsize=60):
     return result, len(lines) * height
 
 
+def _srt_timestamp_to_seconds(ts: str) -> float:
+    h, m, rest = ts.split(":")
+    s, ms = rest.split(",")
+    return int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000
+
+
+def _render_subtitle_image(
+    phrase: str,
+    font_path: str,
+    font_size: int,
+    fore_color: str,
+    bg_color: str,
+    stroke_color: str,
+    stroke_width: int,
+    max_width: int,
+) -> Image.Image:
+    """Render one subtitle cue as an RGBA image (transparent, or solid bg)."""
+    wrapped, _ = wrap_text(phrase, max_width=max_width, font=font_path, fontsize=font_size)
+    font = ImageFont.truetype(font_path, font_size)
+    lines = wrapped.split("\n")
+    asc, desc = font.getmetrics()
+    line_h = asc + desc
+    widths = [font.getbbox(line)[2] for line in lines]
+    size = (max(widths) + 2 * stroke_width, line_h * len(lines) + 2 * stroke_width)
+    img = Image.new("RGBA", size, bg_color if isinstance(bg_color, str) and bg_color else (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    for i, line in enumerate(lines):
+        x = (size[0] - widths[i]) // 2
+        draw.text(
+            (x, stroke_width + i * line_h),
+            line,
+            font=font,
+            fill=fore_color,
+            stroke_width=stroke_width,
+            stroke_fill=stroke_color,
+        )
+    return img
+
+
+def _subtitle_y(params: VideoParams, video_height: int, text_height: int) -> float:
+    """Vertical placement of a subtitle cue, identical to the moviepy renderer."""
+    if params.subtitle_position == "top":
+        return video_height * 0.05
+    if params.subtitle_position == "custom":
+        margin = 10
+        custom_y = (video_height - text_height) * (params.custom_position / 100)
+        return max(margin, min(custom_y, video_height - text_height - margin))
+    if params.subtitle_position == "center":
+        return (video_height - text_height) / 2
+    return video_height * 0.95 - text_height  # bottom (default)
+
+
+def _generate_video_ffmpeg(
+    video_path: str,
+    audio_path: str,
+    subtitle_path: str,
+    output_file: str,
+    params: VideoParams,
+    video_width: int,
+    video_height: int,
+    font_path: str,
+):
+    """Final render in a single ffmpeg pass.
+
+    Subtitle cues are pre-rendered to PNGs with Pillow (exact font/stroke
+    control, no libass font resolution) and burned in with `overlay` +
+    `enable='between(t,..)'`; voice and BGM are mixed with `volume`/`amix`.
+    One encode of the whole timeline, with no frames piped through Python.
+    """
+    cues = []
+    if params.subtitle_enabled and subtitle_path and os.path.exists(subtitle_path):
+        from app.services import subtitle as subtitle_service
+
+        for _, times, text in subtitle_service.file_to_subtitles(subtitle_path):
+            if not text.strip():
+                continue
+            start, end = (_srt_timestamp_to_seconds(t.strip()) for t in times.split("-->"))
+            cues.append((start, end, text.strip()))
+
+    probe = VideoFileClip(video_path)
+    duration = probe.duration
+    probe.close()
+
+    bgm_file = get_bgm_file(bgm_type=params.bgm_type, bgm_file=params.bgm_file)
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        inputs = ["-i", video_path, "-i", audio_path]
+        if bgm_file:
+            # Loop the BGM but stop at the video length: every stream stays
+            # finite, so the encode cannot deadlock buffering an infinite pad.
+            inputs += ["-stream_loop", "-1", "-t", f"{duration:.3f}", "-i", bgm_file]
+        first_image_index = 3 if bgm_file else 2
+
+        filters = []
+        video_label = "0:v"
+        for i, (start, end, text) in enumerate(cues):
+            img = _render_subtitle_image(
+                text,
+                font_path,
+                int(params.font_size),
+                params.text_fore_color,
+                params.text_background_color,
+                params.stroke_color,
+                int(params.stroke_width),
+                int(video_width * 0.9),
+            )
+            png_file = os.path.join(tmp_dir, f"cue-{i}.png")
+            img.save(png_file)
+            # A single frame per cue suffices: overlay repeats the last frame
+            # (eof_action=repeat) and `enable` gates the visible window.
+            # Feeding 30fps looped stills instead would triple the render time.
+            inputs += ["-i", png_file]
+            out_label = f"sub{i}"
+            y = _subtitle_y(params, video_height, img.height)
+            filters.append(
+                f"[{video_label}][{first_image_index + i}:v]"
+                f"overlay=x=(W-w)/2:y={y:.0f}:"
+                f"enable='between(t,{start:.3f},{end:.3f})'[{out_label}]"
+            )
+            video_label = out_label
+
+        filters.append(f"[1:a]volume={params.voice_volume}[a_voice]")
+        if bgm_file:
+            fade_start = max(duration - 3, 0)
+            filters.append(
+                f"[2:a]volume={params.bgm_volume},"
+                f"afade=t=out:st={fade_start:.3f}:d=3[a_bgm]"
+            )
+            filters.append(
+                "[a_voice][a_bgm]amix=inputs=2:duration=longest:"
+                "dropout_transition=0:normalize=0,apad=whole_dur="
+                f"{duration:.3f}[aout]"
+            )
+        else:
+            filters.append(f"[a_voice]apad=whole_dur={duration:.3f}[aout]")
+
+        cmd = [ffmpeg_bin(), "-y", "-hide_banner", "-loglevel", "error", *inputs]
+        cmd += ["-filter_complex", ";".join(filters)]
+        if cues:
+            cmd += ["-map", f"[{video_label}]", "-c:v", video_codec, "-preset", "veryfast",
+                    "-pix_fmt", "yuv420p", "-r", str(fps)]
+        else:
+            # No subtitles to burn: keep the combined video bit-for-bit.
+            cmd += ["-map", "0:v", "-c:v", "copy"]
+        cmd += [
+            "-map", "[aout]",
+            "-c:a", audio_codec, "-movflags", "+faststart",
+            "-threads", str(params.n_threads or 2), output_file,
+        ]
+        result = subprocess.run(cmd, capture_output=True, timeout=3600)
+        if result.returncode != 0 or not os.path.isfile(output_file) or os.path.getsize(output_file) == 0:
+            raise RuntimeError(result.stderr.decode(errors="ignore")[:500])
+
+
 def generate_video(
     video_path: str,
     audio_path: str,
@@ -477,18 +632,40 @@ def generate_video(
     logger.info(f"  3. subtitle: {subtitle_path}")
     logger.info(f"  4. output: {output_file}")
 
-    # https://github.com/terryuuang/Text2Video-ForkyEdition/issues/217
-    # Windows: moviepy temp audio must live next to the output file.
-    output_dir = os.path.dirname(output_file)
-
     font_path = ""
     if params.subtitle_enabled:
         if not params.font_name:
             params.font_name = "STHeitiMedium.ttc"
         font_path = os.path.join(utils.font_dir(), params.font_name)
-        if os.name == "nt":
-            font_path = font_path.replace("\\", "/")
         logger.info(f"  5. font: {font_path}")
+
+    try:
+        _generate_video_ffmpeg(
+            video_path, audio_path, subtitle_path, output_file, params,
+            video_width, video_height, font_path,
+        )
+        return
+    except Exception as e:
+        logger.warning(f"ffmpeg render failed, falling back to moviepy: {e}")
+
+    _generate_video_moviepy(
+        video_path, audio_path, subtitle_path, output_file, params, font_path
+    )
+
+
+def _generate_video_moviepy(
+    video_path: str,
+    audio_path: str,
+    subtitle_path: str,
+    output_file: str,
+    params: VideoParams,
+    font_path: str,
+):
+    """Legacy renderer kept as the fallback when ffmpeg rendering fails."""
+    # https://github.com/terryuuang/Text2Video-ForkyEdition/issues/217
+    # Windows: moviepy temp audio must live next to the output file.
+    output_dir = os.path.dirname(output_file)
+    video_width, video_height = VideoAspect(params.video_aspect).to_resolution()
 
     def create_text_clip(subtitle_item):
         params.font_size = int(params.font_size)

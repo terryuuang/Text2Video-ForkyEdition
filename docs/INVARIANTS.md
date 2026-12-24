@@ -188,3 +188,35 @@ duration ≥ audio_duration。規劃上每段 ≤ `max_clip_duration`，故也
   （CJK 無空格時的理論下界）。見 `TestWrapText`。
 - SRT 時間戳格式恒為 `HH:MM:SS,mmm` 且各欄位在進位範圍內
   （`TestSrtFormat`）。
+
+---
+
+## I12. 渲染時間軸忠實性（Render Timeline Fidelity）
+
+> `generate_video` 輸出的每一幀 t，字幕可見 ⟺ t ∈ 該字幕的 SRT 時間窗
+> [start, end]；視窗之外畫面不含任何字幕像素。
+
+**證明**：每個字幕被渲染成一張獨立 PNG，以單一 `overlay` 節點疊加，
+並以 `enable='between(t,s,e)'` 閘控。ffmpeg 的 overlay 在 enable 為偽時
+逐幘原樣放行主輸入（像素不變），為真時以固定座標合成 —— 無緩衝、
+無位移、無跨視窗殘影。故「可見集合 = ⋃[sᵢ,eᵢ]」精確成立。∎
+
+**測試**：`TestGenerateVideo.test_render_with_subtitles`
+（視窗內白像素 > 500、視窗間 < 50 的雙向檢驗）。
+
+## I13. 輸出位元流不變量（Render Output Bitstream）
+
+> 1. 關閉字幕時，`generate_video` 的影片軌與輸入**逐包相同**
+>    （stream copy，零重編碼、零世代損耗）。
+> 2. 任何分支的輸出時長 = 影片時長（音訊不足以無聲填充、有餘截斷）。
+
+**證明**：分支 1 直接 `-c:v copy` 且不挂任何影片濾鏡，copy 模式不解碼
+不重編，包內容逐位元組透傳。分支 2：所有音訊濾鏡鏈以
+`apad=whole_dur=D`（或有限長的 `amix duration=longest`）收尾，
+D = 主影片時長，故音訊流有限且止於 D；影片流本身就是 D。∎
+
+**反例（修復前踩過的坑）**：若音訊用無限 `apad` 而不加
+`whole_dur`、再依賴 `-shortest` 收尾，ffmpeg 過濾圖會無限緩衝並報
+`No space left on device` —— 「有限流」不是當然大腦預設，必須構造。∎
+
+**測試**：`test_render_without_subtitles_is_stream_copy`（封包數恆等）。
