@@ -22,7 +22,3 @@ class HttpException(Exception):
             logger.warning(msg)
         else:
             logger.error(msg)
-
-
-class FileNotFoundException(Exception):
-    pass

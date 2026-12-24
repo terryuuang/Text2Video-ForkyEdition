@@ -269,21 +269,65 @@ def ffprobe_json(path: str, *args: str) -> str:
     return out.stdout
 
 
+def _ffmpeg_stderr_info(path: str) -> str:
+    """Container/stream metadata via `ffmpeg -i` (works without ffprobe)."""
+    import subprocess
+
+    return subprocess.run(
+        [ffmpeg_bin(), "-hide_banner", "-i", path],
+        capture_output=True,
+        text=True,
+    ).stderr
+
+
+def _parse_ffmpeg_duration(text: str):
+    """Extract `Duration: HH:MM:SS.ms` as seconds, or None."""
+    import re
+
+    m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", text)
+    if not m:
+        return None
+    h, mnt, s = m.groups()
+    return int(h) * 3600 + int(mnt) * 60 + float(s)
+
+
 def get_media_duration(path: str) -> float:
-    """Media duration in seconds (works for audio and video)."""
-    return float(ffprobe_json(path, "-show_entries", "format=duration", "-of", "csv=p=0").strip())
+    """Media duration in seconds (ffprobe; falls back to `ffmpeg -i` parsing)."""
+    try:
+        return float(ffprobe_json(path, "-show_entries", "format=duration", "-of", "csv=p=0").strip())
+    except Exception:
+        duration = _parse_ffmpeg_duration(_ffmpeg_stderr_info(path))
+        if duration is None:
+            raise ValueError(f"cannot read media duration: {path}")
+        return duration
 
 
 def get_video_media_info(path: str):
-    """Return (width, height, duration, fps) of the first video stream, or raise."""
-    raw = ffprobe_json(
-        path,
-        "-select_streams", "v:0",
-        "-show_entries", "stream=width,height,avg_frame_rate:format=duration",
-        "-of", "csv=p=0",
-    )
-    parts = [line for line in raw.replace("\n", ",").split(",") if line != ""]
-    width, height, rate, duration = int(parts[0]), int(parts[1]), parts[2], float(parts[3])
-    num, _, den = rate.partition("/")
-    fps = float(num) / float(den or 1)
-    return width, height, duration, fps
+    """Return (width, height, duration, fps) of the first video stream, or raise.
+
+    Images raise too (no duration), which callers use to tell video from image.
+    """
+    try:
+        raw = ffprobe_json(
+            path,
+            "-select_streams", "v:0",
+            "-show_entries", "stream=width,height,avg_frame_rate:format=duration",
+            "-of", "csv=p=0",
+        )
+        parts = [line for line in raw.replace("\n", ",").split(",") if line != ""]
+        width, height, rate, duration = int(parts[0]), int(parts[1]), parts[2], float(parts[3])
+        num, _, den = rate.partition("/")
+        fps = float(num) / float(den or 1)
+        return width, height, duration, fps
+    except Exception:
+        # No usable ffprobe output: parse `ffmpeg -i` instead. Images (no
+        # Duration line) raise here, which is exactly what callers expect.
+        info = _ffmpeg_stderr_info(path)
+        duration = _parse_ffmpeg_duration(info)
+        import re
+
+        res = re.search(r"Stream #\d+[:.]\d+.*?: Video: .*?, (\d+)x(\d+)", info)
+        if duration is None or not res:
+            raise ValueError(f"not a readable video stream: {path}")
+        fps_match = re.search(r"([\d.]+) fps", info)
+        return int(res.group(1)), int(res.group(2)), duration, float(fps_match.group(1)) if fps_match else 0.0
