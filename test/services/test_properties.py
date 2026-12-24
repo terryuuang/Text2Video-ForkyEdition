@@ -16,8 +16,11 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from hypothesis import given, settings, strategies as st
 
+from app.models.schema import VideoConcatMode
 from app.services import material, video, voice
 from app.utils import utils
+
+REPO = str(Path(__file__).parent.parent.parent)
 
 
 # BUGFIX voice.siliconflow_tts: `time` was used but never imported, so the
@@ -296,6 +299,42 @@ class TestSrtFormat(unittest.TestCase):
         self.assertTrue(0 <= int(m) < 60)
         self.assertTrue(0 <= int(sec) < 60)
         self.assertTrue(0 <= int(ms) < 1000)
+
+
+# BUGFIX combine/render crashed with "'str' object has no attribute 'value'"
+# whenever the concat mode arrived as the raw-string default (pydantic does not
+# validate defaults). Both planners now accept enum members OR raw values.
+class TestConcatModeNormalization(unittest.TestCase):
+    MODES = st.sampled_from(
+        ["random", "sequential", "random", VideoConcatMode.random, VideoConcatMode.sequential]
+    )
+
+    def _planned(self, mode):
+        return video._plan_segments(
+            [os.path.join(REPO, "test/resources/1.png.mp4"),
+             os.path.join(REPO, "test/resources/2.png.mp4")], 5, mode
+        )
+
+    @given(mode=MODES)
+    def test_plan_segments_accepts_enum_and_string(self, mode):
+        # The bug raised AttributeError before touching any file; asserting a
+        # list back (possibly empty for these fixtures) proves no crash path.
+        self.assertIsInstance(self._planned(mode), list)
+
+    @given(
+        mode=MODES,
+        audio=st.floats(min_value=0.1, max_value=30, allow_nan=False),
+    )
+    def test_selection_covers_audio_or_is_all_material(self, mode, audio):
+        planned = [
+            video.SubClippedVideoClip(file_path=f"x{i}", start_time=0, end_time=1)
+            for i in range(3)
+        ]  # 3s of material total
+        selected = video._select_segments_covering_audio(planned, audio, mode)
+        total = sum(s.duration for s in selected)
+        if total < 30:  # material can cover the audio
+            self.assertGreaterEqual(total, audio)
+        self.assertLessEqual(total, audio + 1.0 + 1e-9)  # never overshoots a segment
 
 
 if __name__ == "__main__":

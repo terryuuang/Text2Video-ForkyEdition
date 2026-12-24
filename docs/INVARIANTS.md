@@ -220,3 +220,24 @@ D = 主影片時長，故音訊流有限且止於 D；影片流本身就是 D。
 `No space left on device` —— 「有限流」不是當然大腦預設，必須構造。∎
 
 **測試**：`test_render_without_subtitles_is_stream_copy`（封包數恆等）。
+
+## I14. 融合渲染等價性（Fused ≡ Two-Pass）
+
+> 相同輸入（素材、音訊、字幕、參數、亂數種子）下，
+> `render_video` 單趟融合的影格序列、字幕時窗與輸出時長，等於
+> `combine_videos` + `generate_video` 兩趟結果（差異僅於編碼器 nondeterminism
+> 的像素容差內）。
+
+**證明**：兩條路徑共用同一組原語 ——
+`_plan_segments`/`_select_segments_covering_audio` 在同一 RNG 狀態下給出
+相同的片段清單；`_ffmpeg_vf` 給出逐段相同的 scale/pad/fade 濾鏡鏈，兩趟版
+「逐段編檔＋concat demuxer 無損串接」與融合版「過濾圖內 concat filter」
+都是按同序拼接同一影格序列；字幕與音訊由位元相同的
+`_cue_overlay_chain`/`_audio_chain` 產生。故輸出僅在編碼器層不同。∎
+
+**反例**：若融合版在 concat filter 前省略逐段 `fps=`/`format=` 正規化，
+25fps 與 30fps 來源的時間戳會混在同一條串接流上造成影格漂移 —— 這正是
+`_ffmpeg_vf` 一律以 `fps,format=yuv420p` 收尾、再進 concat 的原因。∎
+
+**測試**：`TestFusedRender`（輸出解析度／時長／字幕時窗雙向檢驗）＋
+`python test/bench_render.py` 的像素忠實性列（兩趟 vs 融合同點白像素數）。

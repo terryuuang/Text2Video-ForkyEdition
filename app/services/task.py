@@ -169,6 +169,33 @@ def generate_final_videos(
     _progress = 50
     for i in range(params.video_count):
         index = i + 1
+        final_video_path = path.join(utils.task_dir(task_id), f"final-{index}.mp4")
+
+        # Fast path: plan + concat + subtitles + audio mix in ONE ffmpeg pass.
+        # No intermediate encode, no temp clips, no second full re-encode.
+        logger.info(f"\n\n## rendering video: {index} => {final_video_path}")
+        try:
+            video.render_video(
+                video_paths=downloaded_videos,
+                audio_file=audio_file,
+                subtitle_path=subtitle_path,
+                output_file=final_video_path,
+                params=params,
+                video_concat_mode=video_concat_mode,
+                video_transition_mode=video_transition_mode,
+                max_clip_duration=params.video_clip_duration,
+            )
+            _progress += 50 / params.video_count
+            sm.state.update_task(task_id, progress=_progress)
+            final_video_paths.append(final_video_path)
+            # Fused render produces no separate subtitle-free intermediate;
+            # the final file is the only artifact (kept list-shaped for the API).
+            combined_video_paths.append(final_video_path)
+            continue
+        except Exception as e:
+            logger.warning(f"fused render failed, falling back to two-pass: {e}")
+
+        # Fallback path: combine (temp clips + lossless concat), then render.
         combined_video_path = path.join(
             utils.task_dir(task_id), f"combined-{index}.mp4"
         )
@@ -186,8 +213,6 @@ def generate_final_videos(
 
         _progress += 50 / params.video_count / 2
         sm.state.update_task(task_id, progress=_progress)
-
-        final_video_path = path.join(utils.task_dir(task_id), f"final-{index}.mp4")
 
         logger.info(f"\n\n## generating video: {index} => {final_video_path}")
         video.generate_video(

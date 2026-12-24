@@ -67,7 +67,7 @@ project_description = _cfg.get(
 project_version = _cfg.get("project_version", "1.3.0")
 reload_debug = False
 
-# moviepy/imageio picks up the configured ffmpeg through this env var.
+# ffmpeg consumers (imageio, tests) pick up the configured binary through this env var.
 ffmpeg_path = app.get("ffmpeg_path", "")
 if ffmpeg_path and os.path.isfile(ffmpeg_path):
     os.environ["IMAGEIO_FFMPEG_EXE"] = ffmpeg_path

@@ -228,3 +228,62 @@ def load_locales(i18n_dir):
 
 def parse_extension(filename):
     return Path(filename).suffix.lower().lstrip('.')
+
+
+def ffmpeg_bin() -> str:
+    """Locate the ffmpeg executable (config override, PATH, then imageio's bundled one)."""
+    import shutil
+
+    p = os.environ.get("IMAGEIO_FFMPEG_EXE") or shutil.which("ffmpeg")
+    if p:
+        return p
+    try:
+        from imageio_ffmpeg import get_ffmpeg_exe
+
+        return get_ffmpeg_exe()
+    except Exception:
+        return "ffmpeg"
+
+
+def ffprobe_bin() -> str:
+    """Locate ffprobe: same directory as the chosen ffmpeg, else PATH."""
+    import shutil
+
+    ff = ffmpeg_bin()
+    candidate = os.path.join(os.path.dirname(ff), "ffprobe")
+    if os.path.isfile(candidate):
+        return candidate
+    return shutil.which("ffprobe") or "ffprobe"
+
+
+def ffprobe_json(path: str, *args: str) -> str:
+    """Run ffprobe with the given -show_* args and return its stdout."""
+    import subprocess
+
+    out = subprocess.run(
+        [ffprobe_bin(), "-v", "error", *args, path],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return out.stdout
+
+
+def get_media_duration(path: str) -> float:
+    """Media duration in seconds (works for audio and video)."""
+    return float(ffprobe_json(path, "-show_entries", "format=duration", "-of", "csv=p=0").strip())
+
+
+def get_video_media_info(path: str):
+    """Return (width, height, duration, fps) of the first video stream, or raise."""
+    raw = ffprobe_json(
+        path,
+        "-select_streams", "v:0",
+        "-show_entries", "stream=width,height,avg_frame_rate:format=duration",
+        "-of", "csv=p=0",
+    )
+    parts = [line for line in raw.replace("\n", ",").split(",") if line != ""]
+    width, height, rate, duration = int(parts[0]), int(parts[1]), parts[2], float(parts[3])
+    num, _, den = rate.partition("/")
+    fps = float(num) / float(den or 1)
+    return width, height, duration, fps

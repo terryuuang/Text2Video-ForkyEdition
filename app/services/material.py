@@ -6,8 +6,6 @@ from urllib.parse import urlencode
 
 import requests
 from loguru import logger
-from moviepy.video.io.VideoFileClip import VideoFileClip
-
 from app.config import config
 from app.models.schema import MaterialInfo, VideoAspect, VideoConcatMode
 from app.utils import utils
@@ -140,9 +138,7 @@ def save_video(video_url: str, save_dir: str = "") -> str:
                 ).content
             )
         # Only accept files that actually decode as video.
-        clip = VideoFileClip(video_path)
-        duration, fps = clip.duration, clip.fps
-        clip.close()
+        duration, fps = utils.get_video_media_info(video_path)[2:4]
         if duration > 0 and fps > 0:
             return video_path
     except Exception as e:

@@ -96,11 +96,9 @@ class TestCombineVideos(unittest.TestCase):
             threads=2,
         )
         elapsed = time.time() - start
-        from moviepy import VideoFileClip
+        from app.utils import utils
 
-        clip = VideoFileClip(out)
-        duration = clip.duration
-        clip.close()
+        duration = utils.get_media_duration(out)
         return out, duration, elapsed, tmp
 
     def test_short_sources_still_combine(self):
@@ -132,11 +130,9 @@ class TestCombineVideos(unittest.TestCase):
             files.append(f)
         out = os.path.join(tmp, "cat.mp4")
         vd.concat_clips(files, out)
-        from moviepy import VideoFileClip
+        from app.utils import utils
 
-        clip = VideoFileClip(out)
-        self.assertAlmostEqual(clip.duration, 3.0, delta=0.35)
-        clip.close()
+        self.assertAlmostEqual(utils.get_media_duration(out), 3.0, delta=0.35)
 
 
 class TestGenerateVideo(unittest.TestCase):
@@ -182,11 +178,9 @@ class TestGenerateVideo(unittest.TestCase):
         vd.generate_video(self.video, self.audio, self.srt, out, params)
 
         # Duration equals the video (audio padded), with an aac track.
-        from moviepy import VideoFileClip
+        from app.utils import utils
 
-        clip = VideoFileClip(out)
-        self.assertAlmostEqual(clip.duration, 6.0, delta=0.3)
-        clip.close()
+        self.assertAlmostEqual(utils.get_media_duration(out), 6.0, delta=0.3)
         streams = subprocess.run(
             ["ffprobe", "-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0", out],
             capture_output=True, text=True,
@@ -213,6 +207,88 @@ class TestGenerateVideo(unittest.TestCase):
             capture_output=True, text=True,
         ).stdout.strip()
         self.assertEqual(packets, "180")  # 6s * 30fps, bit-for-bit the same frames
+
+
+class TestFusedRender(unittest.TestCase):
+    """render_video: plan + concat + subtitles + audio mix in ONE ffmpeg pass."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.src_a = os.path.join(cls.tmp, "a.mp4")
+        cls.src_b = os.path.join(cls.tmp, "b.mp4")
+        cls.audio = os.path.join(cls.tmp, "a.mp3")
+        cls.srt = os.path.join(cls.tmp, "s.srt")
+        # Two differently sized sources so the fused pass must normalize both.
+        subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+             "testsrc2=size=1920x1080:rate=30:duration=4",
+             "-c:v", "libx264", "-preset", "veryfast", cls.src_a],
+            check=True,
+        )
+        subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+             "testsrc=size=640x480:rate=25:duration=3",
+             "-c:v", "libx264", "-preset", "veryfast", cls.src_b],
+            check=True,
+        )
+        make_audio(cls.audio, 5)
+        with open(cls.srt, "w", encoding="utf-8") as f:
+            f.write(
+                "1\n00:00:01,000 --> 00:00:03,000\n融合渲染字幕測試\n\n"
+            )
+
+    def test_fused_covers_audio_and_burns_cues(self):
+        from app.models.schema import VideoParams
+        from app.utils import utils
+
+        out = os.path.join(self.tmp, "fused.mp4")
+        params = VideoParams(video_subject="x", video_aspect=VideoAspect.portrait)
+        params.bgm_type = ""
+        vd.render_video(
+            [self.src_a, self.src_b], self.audio, self.srt, out, params,
+            max_clip_duration=5,
+        )
+        # Output is portrait 1080x1920, covers the 5s audio (sources are 4+3s,
+        # so the selected segments must loop or use both).
+        w, h, d, _ = utils.get_video_media_info(out)
+        self.assertEqual((w, h), (1080, 1920))
+        self.assertGreaterEqual(d, 5.0 - 0.2)
+        self.assertLessEqual(d, 7.2)
+        streams = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "stream=codec_name",
+             "-of", "csv=p=0", out],
+            capture_output=True, text=True,
+        ).stdout
+        self.assertIn("h264", streams)
+        self.assertIn("aac", streams)
+        # The single cue is visible inside its window and gone outside it.
+        frame = os.path.join(self.tmp, "f.png")
+        for ts, expect_visible in ((2.0, True), (4.5, False)):
+            subprocess.run(
+                ["ffmpeg", "-y", "-loglevel", "error", "-ss", str(ts), "-i", out,
+                 "-frames:v", "1", frame],
+                check=True,
+            )
+            from PIL import Image
+
+            img = Image.open(frame).convert("L").crop((0, 1600, 1080, 1920))
+            white = sum(1 for px in img.getdata() if px > 230)
+            if expect_visible:
+                self.assertGreater(white, 500)
+            else:
+                self.assertLess(white, 50)
+
+    def test_fused_falls_back_in_task_flow(self):
+        # An empty source list must raise (task.py catches this and uses the
+        # two-pass combine+render path), never silently write a broken file.
+        from app.models.schema import VideoParams
+
+        out = os.path.join(self.tmp, "bad.mp4")
+        with self.assertRaises(Exception):
+            vd.render_video([], self.audio, "", out,
+                            VideoParams(video_subject="x"))
+        self.assertFalse(os.path.isfile(out) and os.path.getsize(out) > 0)
 
 
 if __name__ == "__main__":

@@ -9,8 +9,6 @@ from xml.sax.saxutils import unescape
 import edge_tts
 import requests
 from loguru import logger
-from moviepy import AudioFileClip
-from moviepy.video.tools import subtitles
 
 from app.config import config
 from app.utils import utils
@@ -242,8 +240,7 @@ def _make_track_from_audio(audio_file: str, text: str) -> SubtitleTrack:
     """Build a track whose segment timings are proportional to sentence character counts."""
     track = SubtitleTrack()
     try:
-        with AudioFileClip(audio_file) as audio_clip:
-            duration_seconds = audio_clip.duration
+        duration_seconds = utils.get_media_duration(audio_file)
     except Exception as e:
         logger.warning(f"failed to read audio duration, using 10s fallback: {e}")
         duration_seconds = 10.0
@@ -424,8 +421,22 @@ def create_subtitle(track: SubtitleTrack, text: str, subtitle_file: str):
             with open(subtitle_file, "w", encoding="utf-8") as file:
                 file.write("\n".join(sub_items) + "\n")
             try:
-                sbs = subtitles.file_to_subtitles(subtitle_file, encoding="utf-8")
-                duration = max([tb for ((ta, tb), txt) in sbs])
+                from app.services import subtitle as subtitle_service
+
+                def _srt_ts(ts):
+                    # Parse "HH:MM:SS,mmm" for the log line only.
+                    h, m, rest = ts.strip().split(":")
+                    s, ms = rest.split(",")
+                    return int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000
+
+                sbs = subtitle_service.file_to_subtitles(subtitle_file)
+                # Each entry: (id, "start --> end", text); confirm the last cue
+                # actually reaches the expected end time.
+                duration = max(
+                    _srt_ts(line.split("-->")[1])
+                    for _, line, _ in sbs
+                    if "-->" in line
+                )
                 logger.info(
                     f"completed, subtitle file created: {subtitle_file}, duration: {duration}"
                 )

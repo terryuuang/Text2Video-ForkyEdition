@@ -1,4 +1,3 @@
-moviepy==2.2.1
 streamlit==1.69.0
 edge_tts==7.4.2
 fastapi==0.168.4
@@ -7,7 +6,8 @@ openai==3.76.1
 faster-whisper==1.2.1
 loguru==0.8.0
 azure-cognitiveservices-speech==1.53.2
-redis==8.2.1
+# Optional: only needed with enable_redis = true in config.toml
+# redis==8.2.1
 python-multipart==0.0.37
 toml
 requests>=2.32.0

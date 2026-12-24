@@ -1,8 +1,6 @@
 import json
 from typing import Dict
 
-import redis
-
 from app.controllers.manager.base_manager import TaskManager
 from app.models.schema import VideoParams
 from app.services import task as tm
@@ -15,6 +13,16 @@ FUNC_MAP = {
 
 class RedisTaskManager(TaskManager):
     def __init__(self, max_concurrent_tasks: int, redis_url: str):
+        # Imported lazily so the `redis` package is only required when the
+        # redis backend is actually enabled in config.toml.
+        try:
+            import redis
+        except ImportError as e:
+            raise RuntimeError(
+                "enable_redis is set but the 'redis' package is missing; "
+                "install it with: pip install redis"
+            ) from e
+
         self.redis_client = redis.Redis.from_url(redis_url)
         super().__init__(max_concurrent_tasks)
 

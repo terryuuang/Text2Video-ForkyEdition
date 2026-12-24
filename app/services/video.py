@@ -8,17 +8,6 @@ import tempfile
 from typing import List
 
 from loguru import logger
-from moviepy import (
-    AudioFileClip,
-    ColorClip,
-    CompositeAudioClip,
-    CompositeVideoClip,
-    ImageClip,
-    TextClip,
-    VideoFileClip,
-    afx,
-)
-from moviepy.video.tools.subtitles import SubtitlesClip
 from PIL import Image, ImageDraw, ImageFont
 
 from app.models import const
@@ -29,25 +18,16 @@ from app.models.schema import (
     VideoParams,
     VideoTransitionMode,
 )
-from app.services.utils import video_effects
 from app.utils import utils
 
 audio_codec = "aac"
 video_codec = "libx264"
 fps = 30
 
-
-def ffmpeg_bin() -> str:
-    """Locate the ffmpeg executable (config override, PATH, then imageio's bundled one)."""
-    p = os.environ.get("IMAGEIO_FFMPEG_EXE") or shutil.which("ffmpeg")
-    if p:
-        return p
-    try:
-        from imageio_ffmpeg import get_ffmpeg_exe
-
-        return get_ffmpeg_exe()
-    except Exception:
-        return "ffmpeg"
+# The whole pipeline shells out to ffmpeg/ffprobe directly (see utils for the
+# lookup logic); no Python-level video library is needed at runtime.
+ffmpeg_bin = utils.ffmpeg_bin
+ffprobe_bin = utils.ffprobe_bin
 
 
 class SubClippedVideoClip:
@@ -78,11 +58,12 @@ def delete_files(files: List[str] | str):
             pass
 
 
-def concat_clips(clip_files: List[str], output_file: str, fallback_merge=None):
+def concat_clips(clip_files: List[str], output_file: str):
     """Concatenate same-format MP4 clips losslessly with the ffmpeg concat demuxer.
 
     This is a stream copy (no re-encode), which makes merging effectively free.
-    `fallback_merge` is called when ffmpeg is unavailable or fails.
+    If the bitstreams disagree (rare, since we normalize every clip), retry once
+    with a re-encode so one odd source cannot fail the whole task.
     """
     list_file = f"{output_file}.concat.txt"
     try:
@@ -91,26 +72,22 @@ def concat_clips(clip_files: List[str], output_file: str, fallback_merge=None):
                 # Escape single quotes for the concat demuxer file format.
                 path = os.path.abspath(clip_file).replace("'", "'\\''")
                 f.write(f"file '{path}'\n")
-        result = subprocess.run(
-            [
-                ffmpeg_bin(), "-y", "-hide_banner", "-loglevel", "error",
-                "-f", "concat", "-safe", "0", "-i", list_file,
-                "-c", "copy", "-movflags", "+faststart", output_file,
-            ],
-            capture_output=True,
-            timeout=600,
-        )
-        if result.returncode == 0 and os.path.isfile(output_file) and os.path.getsize(output_file) > 0:
-            return output_file
-        logger.warning(f"ffmpeg concat failed, falling back to re-merge: {result.stderr.decode(errors='ignore')[:300]}")
-    except Exception as e:
-        logger.warning(f"ffmpeg concat error, falling back to re-merge: {e}")
+        for codec_args in (["-c", "copy"], ["-c:v", video_codec, "-preset", "veryfast", "-c:a", audio_codec]):
+            result = subprocess.run(
+                [
+                    ffmpeg_bin(), "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "concat", "-safe", "0", "-i", list_file,
+                    *codec_args, "-movflags", "+faststart", output_file,
+                ],
+                capture_output=True,
+                timeout=600,
+            )
+            if result.returncode == 0 and os.path.isfile(output_file) and os.path.getsize(output_file) > 0:
+                return output_file
+            logger.warning(f"ffmpeg concat failed: {result.stderr.decode(errors='ignore')[:300]}")
+        raise RuntimeError("ffmpeg concat failed after copy and re-encode attempts")
     finally:
         delete_files(list_file)
-
-    if fallback_merge:
-        return fallback_merge()
-    return output_file
 
 
 def get_bgm_file(bgm_type: str = "random", bgm_file: str = ""):
@@ -125,24 +102,63 @@ def get_bgm_file(bgm_type: str = "random", bgm_file: str = ""):
     return ""
 
 
-def _fit_clip(clip, video_width: int, video_height: int):
-    """Scale a clip to the target frame, letterboxing with black bars when the ratios differ."""
-    clip_w, clip_h = clip.size
-    if clip_w == video_width and clip_h == video_height:
-        return clip
+def _plan_segments(
+    video_paths: List[str], max_clip_duration, video_concat_mode
+) -> List["SubClippedVideoClip"]:
+    """Cut every source into <=max_clip_duration segments (short sources kept whole)."""
+    items = []
+    # Defaults may arrive as raw strings (pydantic does not validate defaults),
+    # so normalize enum-or-string once here.
+    mode = getattr(video_concat_mode, "value", video_concat_mode)
+    for video_path in video_paths:
+        clip_w, clip_h, clip_duration, _ = utils.get_video_media_info(video_path)
 
-    clip_ratio = clip_w / clip_h
-    video_ratio = video_width / video_height
-    if clip_ratio == video_ratio:
-        return clip.resized(new_size=(video_width, video_height))
+        start_time = 0.0
+        while start_time < clip_duration:
+            end_time = min(start_time + max_clip_duration, clip_duration)
+            items.append(
+                SubClippedVideoClip(
+                    file_path=video_path, start_time=start_time, end_time=end_time,
+                    width=clip_w, height=clip_h,
+                )
+            )
+            start_time = end_time
+            if mode == VideoConcatMode.sequential.value:
+                break
 
-    scale_factor = video_width / clip_w if clip_ratio > video_ratio else video_height / clip_h
-    new_width = int(clip_w * scale_factor)
-    new_height = int(clip_h * scale_factor)
+    if mode == VideoConcatMode.random.value:
+        random.shuffle(items)
+    return items
 
-    background = ColorClip(size=(video_width, video_height), color=(0, 0, 0)).with_duration(clip.duration)
-    clip_resized = clip.resized(new_size=(new_width, new_height)).with_position("center")
-    return CompositeVideoClip([background, clip_resized])
+
+def _select_segments_covering_audio(
+    planned: List["SubClippedVideoClip"],
+    audio_duration: float,
+    video_concat_mode=None,
+) -> List["SubClippedVideoClip"]:
+    """Take planned segments until they cover the audio, looping if necessary.
+
+    When the material is too short, replay from the start: sequential mode
+    replays the original plan order, random mode replays the already-shuffled
+    selection (matching the two-pass combiner).
+    """
+    if not planned:
+        return []
+    mode = getattr(video_concat_mode, "value", video_concat_mode)
+    selected = []
+    total = 0.0
+    for segment in planned:
+        selected.append(segment)
+        total += segment.duration
+        if total > audio_duration:
+            return selected
+    source = planned if mode == VideoConcatMode.sequential.value else selected
+    for segment in itertools.cycle(source):
+        selected.append(segment)
+        total += segment.duration
+        if total >= audio_duration:
+            break
+    return selected
 
 
 SCALE_PAD = (
@@ -253,27 +269,6 @@ def _encode_clip_ffmpeg(
         return False
 
 
-def _apply_transition(clip, transition_mode, max_clip_duration: int):
-    """Apply a fade/slide transition to a clip; `None`/`none` leaves it untouched."""
-    if transition_mode is None or transition_mode == VideoTransitionMode.none:
-        return clip
-
-    shuffle_side = random.choice(["left", "right", "top", "bottom"])
-    # Each entry returns the clip with the transition effect already applied.
-    # Fade duration is capped so short clips still keep visible body.
-    t = min(1, max_clip_duration / 2)
-    effects = {
-        VideoTransitionMode.fade_in: lambda: video_effects.fadein_transition(clip, t),
-        VideoTransitionMode.fade_out: lambda: video_effects.fadeout_transition(clip, t),
-        VideoTransitionMode.slide_in: lambda: video_effects.slidein_transition(clip, t, shuffle_side),
-        VideoTransitionMode.slide_out: lambda: video_effects.slideout_transition(clip, t, shuffle_side),
-    }
-    if transition_mode == VideoTransitionMode.shuffle:
-        return random.choice(list(effects.values()))()
-    apply = effects.get(VideoTransitionMode(transition_mode))
-    return apply() if apply else clip
-
-
 def combine_videos(
     combined_video_path: str,
     video_paths: List[str],
@@ -284,9 +279,7 @@ def combine_videos(
     max_clip_duration: int = 5,
     threads: int = 2,
 ) -> str:
-    audio_clip = AudioFileClip(audio_file)
-    audio_duration = audio_clip.duration
-    audio_clip.close()
+    audio_duration = utils.get_media_duration(audio_file)
     logger.info(f"audio duration: {audio_duration} seconds")
     logger.info(f"maximum clip duration: {max_clip_duration} seconds")
     output_dir = os.path.dirname(combined_video_path)
@@ -296,32 +289,11 @@ def combine_videos(
 
     # 1. Plan sub-clips. Every segment longer than one frame is kept, so even
     #    source videos shorter than max_clip_duration contribute material.
-    subclipped_items = []
-    for video_path in video_paths:
-        clip = VideoFileClip(video_path)
-        clip_duration = clip.duration
-        clip_w, clip_h = clip.size
-        clip.close()
-
-        start_time = 0.0
-        while start_time < clip_duration:
-            end_time = min(start_time + max_clip_duration, clip_duration)
-            subclipped_items.append(
-                SubClippedVideoClip(
-                    file_path=video_path, start_time=start_time, end_time=end_time, width=clip_w, height=clip_h
-                )
-            )
-            start_time = end_time
-            if video_concat_mode.value == VideoConcatMode.sequential.value:
-                break
-
-    if video_concat_mode.value == VideoConcatMode.random.value:
-        random.shuffle(subclipped_items)
+    subclipped_items = _plan_segments(video_paths, max_clip_duration, video_concat_mode)
     logger.debug(f"total subclipped items: {len(subclipped_items)}")
 
     # 2. Normalize each planned sub-clip to the target format and write it out.
-    #    ffmpeg does trim + scale + pad + transition in one process; moviepy is
-    #    only a fallback (e.g. ffmpeg binary missing).
+    #    ffmpeg does trim + scale + pad + transition in one process per clip.
     processed_clips = []
     video_duration = 0.0
     for i, subclipped_item in enumerate(subclipped_items):
@@ -341,27 +313,10 @@ def combine_videos(
             threads=threads,
         )
         if not ok:
-            try:
-                clip = VideoFileClip(subclipped_item.file_path).subclipped(
-                    subclipped_item.start_time, subclipped_item.end_time
-                )
-                clip = _fit_clip(clip, video_width, video_height)
-                clip = _apply_transition(clip, video_transition_mode, max_clip_duration)
-                clip.write_videofile(
-                    clip_file,
-                    logger=None,
-                    fps=fps,
-                    codec=video_codec,
-                    audio=False,
-                    preset="veryfast",
-                    threads=threads,
-                )
-                duration = clip.duration
-                clip.close()
-            except Exception as e:
-                delete_files(clip_file)
-                logger.error(f"failed to process clip: {str(e)}")
-                continue
+            # One broken source must not sink the video: drop that segment.
+            delete_files(clip_file)
+            logger.error(f"failed to process clip: {subclipped_item.file_path}")
+            continue
 
         processed_clips.append(SubClippedVideoClip(file_path=clip_file, duration=duration))
         video_duration += duration
@@ -386,35 +341,12 @@ def combine_videos(
     if not processed_clips:
         raise RuntimeError("no valid video clips available to combine")
 
-    # 4. Merge. Stream-copy concat when ffmpeg is available, otherwise one
-    #    moviepy pass; both are single linear passes over the clips.
+    # 4. Merge: lossless stream-copy concat (see concat_clips).
     clip_files = [clip.file_path for clip in processed_clips]
-
-    def fallback_merge():
-        from moviepy import concatenate_videoclips
-
-        clips = [VideoFileClip(f) for f in clip_files]
-        try:
-            merged = concatenate_videoclips(clips)
-            merged.write_videofile(
-                combined_video_path,
-                threads=threads,
-                logger=None,
-                audio=False,
-                codec=video_codec,
-                fps=fps,
-                temp_audiofile_path=output_dir,
-            )
-            merged.close()
-        finally:
-            for c in clips:
-                c.close()
-        return combined_video_path
-
     if len(processed_clips) == 1:
         shutil.copy(clip_files[0], combined_video_path)
     else:
-        concat_clips(clip_files, combined_video_path, fallback_merge=fallback_merge)
+        concat_clips(clip_files, combined_video_path)
 
     delete_files(clip_files)
     logger.info("video combining completed")
@@ -502,7 +434,7 @@ def _render_subtitle_image(
 
 
 def _subtitle_y(params: VideoParams, video_height: int, text_height: int) -> float:
-    """Vertical placement of a subtitle cue, identical to the moviepy renderer."""
+    """Vertical placement of a subtitle cue (same formula as the pre-rewrite renderer)."""
     if params.subtitle_position == "top":
         return video_height * 0.05
     if params.subtitle_position == "custom":
@@ -512,6 +444,98 @@ def _subtitle_y(params: VideoParams, video_height: int, text_height: int) -> flo
     if params.subtitle_position == "center":
         return (video_height - text_height) / 2
     return video_height * 0.95 - text_height  # bottom (default)
+
+
+def _parse_subtitle_cues(subtitle_path: str) -> List[tuple]:
+    """Read an SRT into (start_s, end_s, text) tuples."""
+    if not subtitle_path or not os.path.exists(subtitle_path):
+        return []
+    from app.services import subtitle as subtitle_service
+
+    cues = []
+    for _, times, text in subtitle_service.file_to_subtitles(subtitle_path):
+        if not text.strip():
+            continue
+        start, end = (_srt_timestamp_to_seconds(t.strip()) for t in times.split("-->"))
+        cues.append((start, end, text.strip()))
+    return cues
+
+
+def _cue_overlay_chain(
+    cues: List[tuple],
+    png_dir: str,
+    params: VideoParams,
+    video_width: int,
+    video_height: int,
+    font_path: str,
+    base_label: str,
+    first_input_index: int,
+):
+    """Render cue PNGs and build the ffmpeg overlay filters gating them.
+
+    Returns (input_args, filter_args, out_label). Each cue image is a single
+    frame: overlay repeats the last frame (eof_action=repeat) and `enable`
+    gates the visible window, so the timing set is exactly the cue windows.
+    """
+    inputs, filters = [], []
+    label = base_label
+    for i, (start, end, text) in enumerate(cues):
+        img = _render_subtitle_image(
+            text,
+            font_path,
+            int(params.font_size),
+            params.text_fore_color,
+            params.text_background_color,
+            params.stroke_color,
+            int(params.stroke_width),
+            int(video_width * 0.9),
+        )
+        png_file = os.path.join(png_dir, f"cue-{i}.png")
+        img.save(png_file)
+        inputs += ["-i", png_file]
+        y = _subtitle_y(params, video_height, img.height)
+        out = f"sub{i}"
+        filters.append(
+            f"[{label}][{first_input_index + i}:v]"
+            f"overlay=x=(W-w)/2:y={y:.0f}:"
+            f"enable='between(t,{start:.3f},{end:.3f})'[{out}]"
+        )
+        label = out
+    return inputs, filters, label
+
+
+def _audio_chain(
+    params: VideoParams, duration: float, audio_index: int, bgm_index=None
+) -> List[str]:
+    """ffmpeg filters mixing voice (and optional looped BGM) into `[aout]`.
+
+    All streams are bounded (finite BGM, `apad=whole_dur`) so the encode can
+    never deadlock buffering an infinite pad (see INVARIANTS I13).
+    """
+    filters = [f"[{audio_index}:a]volume={params.voice_volume}[a_voice]"]
+    if bgm_index is not None:
+        fade_start = max(duration - 3, 0)
+        filters.append(
+            f"[{bgm_index}:a]volume={params.bgm_volume},"
+            f"afade=t=out:st={fade_start:.3f}:d=3[a_bgm]"
+        )
+        filters.append(
+            "[a_voice][a_bgm]amix=inputs=2:duration=longest:"
+            f"dropout_transition=0:normalize=0,apad=whole_dur={duration:.3f}[aout]"
+        )
+    else:
+        filters.append(f"[a_voice]apad=whole_dur={duration:.3f}[aout]")
+    return filters
+
+
+def _probe_duration(path: str) -> float:
+    """Media duration in seconds via ffprobe (works for audio and video)."""
+    out = subprocess.run(
+        [ffprobe_bin(), "-v", "error", "-show_entries", "format=duration",
+         "-of", "csv=p=0", path],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    return float(out)
 
 
 def _generate_video_ffmpeg(
@@ -531,72 +555,26 @@ def _generate_video_ffmpeg(
     `enable='between(t,..)'`; voice and BGM are mixed with `volume`/`amix`.
     One encode of the whole timeline, with no frames piped through Python.
     """
-    cues = []
-    if params.subtitle_enabled and subtitle_path and os.path.exists(subtitle_path):
-        from app.services import subtitle as subtitle_service
-
-        for _, times, text in subtitle_service.file_to_subtitles(subtitle_path):
-            if not text.strip():
-                continue
-            start, end = (_srt_timestamp_to_seconds(t.strip()) for t in times.split("-->"))
-            cues.append((start, end, text.strip()))
-
-    probe = VideoFileClip(video_path)
-    duration = probe.duration
-    probe.close()
-
+    cues = _parse_subtitle_cues(subtitle_path) if params.subtitle_enabled else []
+    duration = _probe_duration(video_path)
     bgm_file = get_bgm_file(bgm_type=params.bgm_type, bgm_file=params.bgm_file)
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         inputs = ["-i", video_path, "-i", audio_path]
+        bgm_index = None
         if bgm_file:
             # Loop the BGM but stop at the video length: every stream stays
             # finite, so the encode cannot deadlock buffering an infinite pad.
+            bgm_index = 2
             inputs += ["-stream_loop", "-1", "-t", f"{duration:.3f}", "-i", bgm_file]
-        first_image_index = 3 if bgm_file else 2
+        image_index = 3 if bgm_file else 2
 
-        filters = []
-        video_label = "0:v"
-        for i, (start, end, text) in enumerate(cues):
-            img = _render_subtitle_image(
-                text,
-                font_path,
-                int(params.font_size),
-                params.text_fore_color,
-                params.text_background_color,
-                params.stroke_color,
-                int(params.stroke_width),
-                int(video_width * 0.9),
-            )
-            png_file = os.path.join(tmp_dir, f"cue-{i}.png")
-            img.save(png_file)
-            # A single frame per cue suffices: overlay repeats the last frame
-            # (eof_action=repeat) and `enable` gates the visible window.
-            # Feeding 30fps looped stills instead would triple the render time.
-            inputs += ["-i", png_file]
-            out_label = f"sub{i}"
-            y = _subtitle_y(params, video_height, img.height)
-            filters.append(
-                f"[{video_label}][{first_image_index + i}:v]"
-                f"overlay=x=(W-w)/2:y={y:.0f}:"
-                f"enable='between(t,{start:.3f},{end:.3f})'[{out_label}]"
-            )
-            video_label = out_label
-
-        filters.append(f"[1:a]volume={params.voice_volume}[a_voice]")
-        if bgm_file:
-            fade_start = max(duration - 3, 0)
-            filters.append(
-                f"[2:a]volume={params.bgm_volume},"
-                f"afade=t=out:st={fade_start:.3f}:d=3[a_bgm]"
-            )
-            filters.append(
-                "[a_voice][a_bgm]amix=inputs=2:duration=longest:"
-                "dropout_transition=0:normalize=0,apad=whole_dur="
-                f"{duration:.3f}[aout]"
-            )
-        else:
-            filters.append(f"[a_voice]apad=whole_dur={duration:.3f}[aout]")
+        cue_inputs, cue_filters, video_label = _cue_overlay_chain(
+            cues, tmp_dir, params, video_width, video_height,
+            font_path, "0:v", image_index,
+        )
+        inputs += cue_inputs
+        filters = cue_filters + _audio_chain(params, duration, 1, bgm_index)
 
         cmd = [ffmpeg_bin(), "-y", "-hide_banner", "-loglevel", "error", *inputs]
         cmd += ["-filter_complex", ";".join(filters)]
@@ -613,6 +591,89 @@ def _generate_video_ffmpeg(
         ]
         result = subprocess.run(cmd, capture_output=True, timeout=3600)
         if result.returncode != 0 or not os.path.isfile(output_file) or os.path.getsize(output_file) == 0:
+            raise RuntimeError(result.stderr.decode(errors="ignore")[:500])
+
+
+def render_video(
+    video_paths: List[str],
+    audio_file: str,
+    subtitle_path: str,
+    output_file: str,
+    params: VideoParams,
+    video_concat_mode: VideoConcatMode = None,
+    video_transition_mode=None,
+    max_clip_duration: int = 5,
+):
+    """Whole post-production in ONE ffmpeg pass: plan -> per-segment scale /
+    pad / transition -> concat filter -> subtitle overlays -> audio mix ->
+    a single encode.
+
+    Compared to combine_videos() followed by generate_video() this removes an
+    entire intermediate encode, the temp-clip files, and a full decode+encode
+    of the merged video. Raises on any failure; callers fall back to the
+    two-pass path.
+    """
+    video_width, video_height = VideoAspect(params.video_aspect).to_resolution()
+    concat_mode = video_concat_mode or params.video_concat_mode or VideoConcatMode.random
+    if video_transition_mode is None:
+        video_transition_mode = params.video_transition_mode
+    audio_duration = _probe_duration(audio_file)
+    planned = _plan_segments(video_paths, max_clip_duration, concat_mode)
+    segments = _select_segments_covering_audio(planned, audio_duration, concat_mode)
+    if not segments:
+        raise RuntimeError("no usable video segments to render")
+    total_duration = sum(s.duration for s in segments)
+
+    cues = _parse_subtitle_cues(subtitle_path) if params.subtitle_enabled else []
+    bgm_file = get_bgm_file(bgm_type=params.bgm_type, bgm_file=params.bgm_file)
+    logger.info(
+        f"fused render: {len(segments)} segments -> {total_duration:.1f}s, "
+        f"{len(cues)} subtitle cues, bgm={bool(bgm_file)}"
+    )
+
+    font_path = ""
+    if cues:
+        font_path = os.path.join(utils.font_dir(), params.font_name or "STHeitiMedium.ttc")
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        inputs = []
+        for seg in segments:
+            # Input-level -ss/-t: frame-accurate with re-encode, cheap to seek.
+            inputs += ["-ss", f"{seg.start_time:.3f}", "-t", f"{seg.duration:.3f}",
+                       "-i", seg.file_path]
+        n = len(segments)
+        audio_index, bgm_index = n, None
+        inputs += ["-i", audio_file]
+        if bgm_file:
+            bgm_index = n + 1
+            inputs += ["-stream_loop", "-1", "-t", f"{total_duration:.3f}", "-i", bgm_file]
+
+        filters = [
+            f"[{i}:v]{_ffmpeg_vf(video_transition_mode, video_width, video_height, seg.duration)}[s{i}]"
+            for i, seg in enumerate(segments)
+        ]
+        filters.append(
+            "".join(f"[s{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=0[catv]"
+        )
+        cue_inputs, cue_filters, video_label = _cue_overlay_chain(
+            cues, tmp_dir, params, video_width, video_height,
+            font_path, "catv", n + (2 if bgm_file else 1),
+        )
+        inputs += cue_inputs
+        filters += cue_filters + _audio_chain(params, total_duration, audio_index, bgm_index)
+
+        cmd = [ffmpeg_bin(), "-y", "-hide_banner", "-loglevel", "error", *inputs]
+        cmd += [
+            "-filter_complex", ";".join(filters),
+            "-map", f"[{video_label}]", "-map", "[aout]",
+            "-c:v", video_codec, "-preset", "veryfast", "-pix_fmt", "yuv420p",
+            "-r", str(fps),
+            "-c:a", audio_codec, "-movflags", "+faststart",
+            "-threads", str(params.n_threads or 2), output_file,
+        ]
+        result = subprocess.run(cmd, capture_output=True, timeout=3600)
+        if result.returncode != 0 or not os.path.isfile(output_file) or os.path.getsize(output_file) == 0:
+            delete_files(output_file)
             raise RuntimeError(result.stderr.decode(errors="ignore")[:500])
 
 
@@ -639,114 +700,10 @@ def generate_video(
         font_path = os.path.join(utils.font_dir(), params.font_name)
         logger.info(f"  5. font: {font_path}")
 
-    try:
-        _generate_video_ffmpeg(
-            video_path, audio_path, subtitle_path, output_file, params,
-            video_width, video_height, font_path,
-        )
-        return
-    except Exception as e:
-        logger.warning(f"ffmpeg render failed, falling back to moviepy: {e}")
-
-    _generate_video_moviepy(
-        video_path, audio_path, subtitle_path, output_file, params, font_path
+    _generate_video_ffmpeg(
+        video_path, audio_path, subtitle_path, output_file, params,
+        video_width, video_height, font_path,
     )
-
-
-def _generate_video_moviepy(
-    video_path: str,
-    audio_path: str,
-    subtitle_path: str,
-    output_file: str,
-    params: VideoParams,
-    font_path: str,
-):
-    """Legacy renderer kept as the fallback when ffmpeg rendering fails."""
-    # https://github.com/terryuuang/Text2Video-ForkyEdition/issues/217
-    # Windows: moviepy temp audio must live next to the output file.
-    output_dir = os.path.dirname(output_file)
-    video_width, video_height = VideoAspect(params.video_aspect).to_resolution()
-
-    def create_text_clip(subtitle_item):
-        params.font_size = int(params.font_size)
-        params.stroke_width = int(params.stroke_width)
-        phrase = subtitle_item[1]
-        max_width = video_width * 0.9
-        wrapped_txt, _ = wrap_text(
-            phrase, max_width=max_width, font=font_path, fontsize=params.font_size
-        )
-        _clip = TextClip(
-            text=wrapped_txt,
-            font=font_path,
-            font_size=params.font_size,
-            color=params.text_fore_color,
-            bg_color=params.text_background_color,
-            stroke_color=params.stroke_color,
-            stroke_width=params.stroke_width,
-        )
-        duration = subtitle_item[0][1] - subtitle_item[0][0]
-        _clip = _clip.with_start(subtitle_item[0][0])
-        _clip = _clip.with_end(subtitle_item[0][1])
-        _clip = _clip.with_duration(duration)
-        if params.subtitle_position == "bottom":
-            _clip = _clip.with_position(("center", video_height * 0.95 - _clip.h))
-        elif params.subtitle_position == "top":
-            _clip = _clip.with_position(("center", video_height * 0.05))
-        elif params.subtitle_position == "custom":
-            # Keep the subtitle fully inside the frame with a small margin.
-            margin = 10
-            max_y = video_height - _clip.h - margin
-            min_y = margin
-            custom_y = (video_height - _clip.h) * (params.custom_position / 100)
-            custom_y = max(min_y, min(custom_y, max_y))
-            _clip = _clip.with_position(("center", custom_y))
-        else:  # center
-            _clip = _clip.with_position(("center", "center"))
-        return _clip
-
-    video_clip = VideoFileClip(video_path).without_audio()
-    audio_clip = AudioFileClip(audio_path).with_effects(
-        [afx.MultiplyVolume(params.voice_volume)]
-    )
-
-    if subtitle_path and os.path.exists(subtitle_path):
-        sub = SubtitlesClip(
-            subtitles=subtitle_path,
-            encoding="utf-8",
-            make_textclip=lambda text: TextClip(
-                text=text, font=font_path, font_size=params.font_size
-            ),
-        )
-        text_clips = [create_text_clip(subtitle_item=item) for item in sub.subtitles]
-        video_clip = CompositeVideoClip([video_clip, *text_clips])
-
-    bgm_file = get_bgm_file(bgm_type=params.bgm_type, bgm_file=params.bgm_file)
-    if bgm_file:
-        try:
-            bgm_clip = AudioFileClip(bgm_file).with_effects(
-                [
-                    afx.MultiplyVolume(params.bgm_volume),
-                    afx.AudioFadeOut(3),
-                    afx.AudioLoop(duration=video_clip.duration),
-                ]
-            )
-            audio_clip = CompositeAudioClip([audio_clip, bgm_clip])
-        except Exception as e:
-            logger.error(f"failed to add bgm: {str(e)}")
-
-    video_clip = video_clip.with_audio(audio_clip)
-    video_clip.write_videofile(
-        output_file,
-        audio_codec=audio_codec,
-        temp_audiofile_path=output_dir,
-        threads=params.n_threads or 2,
-        logger=None,
-        fps=fps,
-        # Speed over file size: renders are the bottleneck of the pipeline.
-        preset="veryfast",
-    )
-    video_clip.close()
-    del video_clip
 
 
 def preprocess_video(materials: List[MaterialInfo], clip_duration=4):
@@ -761,45 +718,50 @@ def preprocess_video(materials: List[MaterialInfo], clip_duration=4):
 
         ext = utils.parse_extension(material.url)
         try:
-            clip = VideoFileClip(material.url)
+            width, height, _, _ = utils.get_video_media_info(material.url)
             is_video = True
         except Exception:
             try:
-                clip = ImageClip(material.url)
+                width, height = Image.open(material.url).size
                 is_video = False
             except Exception:
                 logger.warning(f"unreadable material skipped: {material.url}")
                 continue
 
-        try:
-            width, height = clip.size
-            if width < 480 or height < 480:
-                logger.warning(
-                    f"low resolution material skipped: {width}x{height}, minimum 480x480 required"
-                )
-                continue
-
-            if is_video or ext not in const.FILE_TYPE_IMAGES:
-                usable.append(material)
-                continue
-
-            logger.info(f"processing image: {material.url}")
-            # Slow Ken-Burns style zoom from 100% to ~112% over the clip.
-            image_clip = (
-                ImageClip(material.url)
-                .with_duration(clip_duration)
-                .with_position("center")
+        if width < 480 or height < 480:
+            logger.warning(
+                f"low resolution material skipped: {width}x{height}, minimum 480x480 required"
             )
-            zoom_clip = image_clip.resized(
-                lambda t: 1 + (clip_duration * 0.03) * (t / clip_duration)
-            )
-            final_clip = CompositeVideoClip([zoom_clip])
-            video_file = f"{material.url}.mp4"
-            final_clip.write_videofile(video_file, fps=30, logger=None)
-            final_clip.close()
-            material.url = video_file
-            logger.success(f"image processed: {video_file}")
+            continue
+
+        if is_video or ext not in const.FILE_TYPE_IMAGES:
             usable.append(material)
-        finally:
-            clip.close()
+            continue
+
+        logger.info(f"processing image: {material.url}")
+        # Ken-Burns style zoom from 100% to ~112% over the clip: 0.03/s at
+        # `fps` frames/s = 0.001 per output frame, centered on the image.
+        video_file = f"{material.url}.mp4"
+        w, h = width - width % 2, height - height % 2  # yuv420p needs even dims
+        result = subprocess.run(
+            [
+                ffmpeg_bin(), "-y", "-hide_banner", "-loglevel", "error",
+                "-i", material.url,
+                "-vf",
+                f"scale={w}:{h},zoompan=z='1+0.001*on':"
+                f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+                f"d={int(clip_duration * fps)}:s={w}x{h}:fps={fps},format=yuv420p",
+                "-c:v", video_codec, "-preset", "veryfast",
+                "-t", str(clip_duration), video_file,
+            ],
+            capture_output=True,
+            timeout=600,
+        )
+        if result.returncode != 0 or not os.path.isfile(video_file):
+            delete_files(video_file)
+            logger.warning(f"image conversion failed: {result.stderr.decode(errors='ignore')[:200]}")
+            continue
+        material.url = video_file
+        logger.success(f"image processed: {video_file}")
+        usable.append(material)
     return usable

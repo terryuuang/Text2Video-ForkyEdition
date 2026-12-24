@@ -40,6 +40,9 @@ if not LEGACY_FILE or not os.path.exists(LEGACY_FILE):
         )
 spec = importlib.util.spec_from_file_location("legacy_video", LEGACY_FILE)
 legacy = importlib.util.module_from_spec(spec)
+import legacy_shim
+
+legacy_shim.install()
 spec.loader.exec_module(legacy)
 
 SOURCES = int(os.environ.get("BENCH_SOURCES", "4"))

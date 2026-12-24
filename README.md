@@ -18,17 +18,16 @@
 
 | | 原專案 | 本 Fork |
 |---|---|---|
-| 程式碼行數（app + webui） | 5,937 行 | **4,388 行（-26%）** |
+| 程式碼行數（app + webui） | 5,937 行 | **4,422 行（-26%）** |
 | 影片合併 | 逐段重編碼＋O(n²) 迭代串接 | ffmpeg 單段處理＋**無損 stream-copy 串接** |
 | 素材搜尋／下載 | 批次逐一下載 | **並行搜尋＋並行下載** |
-| 影片合併實測（60 秒成片） | 375.7 秒 | **23.0 秒（16.3 倍快）** |
-| 最終渲染實測（60 秒＋25 條字幕＋BGM） | 220.0 秒 | **20.7 秒（10.6 倍快）** |
-| 純計算階段合計（合併＋渲染） | 595.7 秒 | **43.7 秒（約 13.6 倍快）** |
-| 測試 | 少數範例腳本 | **34 項測試**，修復過的錯誤全部轉為**屬性測試** |
+| 影片合併實測（60 秒旁白，12 段素材） | 375.7 秒 | **23.0 秒（16.3 倍快）** |
+| 端到端後製實測（6 段素材→62 秒成片＋25 條字幕＋BGM，`python test/bench_render.py` 可重現） | 657.3 秒 | **兩趟 43.4 秒（15.1 倍）→ 單趟融合 23.0 秒（28.5 倍）** |
+| 測試 | 少數範例腳本 | **40 項測試**，修復過的錯誤全部轉為**屬性測試** |
 | 已知錯誤 | — | 修復 10+ 個（見下方更新記錄） |
 | 憑證安全 | 錯誤訊息會印出**全部** API Key | 完整遮蔽；`/stream` 路徑穿越漏洞已補 |
-| 依賴套件 | 含 g4f、dashscope 等殭屍套件 | 精簡並升級至最新穩定版（moviepy 2.2、edge-tts 7.4、streamlit 1.69…） |
-| ImageMagick | Windows 需手動安裝 | **不再需要**（moviepy 2.x 改用 Pillow） |
+| 依賴套件 | 含 g4f、dashscope 等殭屍套件 | 精簡並升級至最新穩定版；**runtime 不再依賴 moviepy／ImageMagick**（純 ffmpeg＋Pillow） |
+| ImageMagick | Windows 需手動安裝 | **不再需要**（渲染全面改走 ffmpeg＋Pillow） |
 
 ### 新增能力（對齊上游）
 
@@ -188,8 +187,11 @@ python cli.py --video-subject "金錢的作用" --voice "zh-TW-HsiaoChenNeural-F
 python -m unittest discover -s test/services     # 全部測試（不需網路，約 20 秒）
 MPT_TEST_NETWORK=1 python -m unittest discover -s test/services   # 連網版（實測 Edge TTS）
 python test/bench_combine.py                     # 合併效能基準（新舊版對照）
-python test/bench_render.py                      # 渲染效能基準（新舊版對照）
+python test/bench_render.py                      # 端到端後製基準：兩趟 vs 單趟融合（新舊版對照）
 ```
+
+> 兩個基準腳本會載入**改造前的舊版 video.py** 做對照，需要另裝 moviepy
+> （`pip install moviepy`）；runtime 本身已不需要 moviepy。
 
 每個修過的錯誤都有對應的**屬性測試**（hypothesis），回歸即紅；
 系統層級的隱含不變量與證明／反例記錄在 **[docs/INVARIANTS.md](docs/INVARIANTS.md)**。
@@ -226,12 +228,17 @@ ulimit -n 10240
 
 **效能**
 - 影片合併改用 ffmpeg：逐段單次編碼＋**stream-copy 無損串接**，取代「每加一段就重編全部」的 O(n²) 串接，60 秒成片實測 **16.3 倍快**；轉場（淡入淡出／滑動）也全部改由 ffmpeg 濾鏡完成
-- 最終渲染（字幕＋語音＋BGM）改為**單趟 ffmpeg**：字幕先用 Pillow 精確繪製成圖片，再以 `overlay`＋時間窗燒錄，音訊在同程序內完成音量／迴圈／淡出／混音；關閉字幕時影片軌直接 **stream copy 零重編碼**。60 秒成片實測 **10.6 倍快**（moviepy 合成 220s → 20.7s）
+- 最終渲染（字幕＋語音＋BGM）改為**單趟 ffmpeg**：字幕先用 Pillow 精確繪製成圖片，再以 `overlay`＋時間窗燒錄，音訊在同程序內完成音量／迴圈／淡出／混音；關閉字幕時影片軌直接 **stream copy 零重編碼**（60 秒成片＋25 條字幕＋BGM：moviepy 合成 220s → 20.7s）
+- **合并＋渲染再熔成一趟**（`render_video`，任務預設走這路、失敗自動退回兩趟）：片段直接從來源編譯進過濾圖，省掉整份中間檔與第二次全片重編。端到端後製實測 **28.5 倍快**（657.3s → 23.0s，含像素忠實性驗證，`python test/bench_render.py` 可重現）
+- **moviepy 完全退出 runtime**：所有時長／解析度探查改 ffprobe、圖片轉 Ken-Burns 短片改 ffmpeg `zoompan`，少一個大依賴、少一整層 Python 影格管線
 - 素材搜尋與下載**並行化**（搜尋 5 並行、下載 4 並行）
 - 移除逐片段多餘的 `gc.collect()`；編碼統一 `veryfast`
 
 **錯誤修復（全部附上屬性測試）**
 - 任務出錯永遠卡在「處理中」→ 現在保證標記為失敗（含「素材短於片段長度會整批丟棄」的連鎖錯誤）
+- 預設參數直達 `combine_videos` 時崩潰：pydantic **不驗證預設值**，`video_concat_mode` 預設是純字串 `"random"`，舊程式对它取 `.value` 必擲 AttributeError（屬性測試釘住「列舉或字串都得收」）
+- Whisper 降級鏈的 SRT 驗證用 moviepy 的 tuple 解包，把**剛寫好的正確字幕檔当失敗刪掉**（`test_create_subtitle_from_fake_track` 釘住）
+- 對純音訊檔用 `VideoFileClip` 探時長，mp3 直接報「無法讀取第一影格」→ 統一 ffprobe
 - 轉場選「None」時 API 請求直接 500
 - SiliconFlow 重試路徑 `time` 未 import，第二次重試必炸
 - SiliconFlow 字幕時間軸永遠抓 10 秒（moviepy 1.x import 路徑失效）
@@ -245,7 +252,8 @@ ulimit -n 10240
 - Azure 語音清單外部化為 `resource/voices/azure-voices.txt`，`voice.py` 由 1,578 行精簡至約 450 行
 - LLM 供應商改為設定表驅動，`llm.py` 由 424 行精簡至約 240 行
 - 自訂 SubtitleTrack 抽象，同時相容 edge-tts 6.x／7.x
-- ImageMagick 依賴移除（moviepy 2.x 已不需要）
+- ImageMagick、moviepy 依賴全數移除（渲染管線純 ffmpeg＋Pillow；基準腳本比對舊版時才需要 moviepy）
+- Redis 改為**選用的**：預設記憶體模式不再需要 `redis` 套件（import 改為延後並附上友善錯誤訊息）
 
 **介面**
 - 極簡化三欄式介面、去除冗餘說明文字、轉場收進摺疊區
