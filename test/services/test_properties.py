@@ -316,6 +316,9 @@ class TestConcatModeNormalization(unittest.TestCase):
         )
 
     @given(mode=MODES)
+    # The planner ffprobes each source; wall-clock is CPU-load dependent,
+    # so hypothesis's 200ms default deadline is not meaningful here.
+    @settings(max_examples=25, deadline=None)
     def test_plan_segments_accepts_enum_and_string(self, mode):
         # The bug raised AttributeError before touching any file; asserting a
         # list back (possibly empty for these fixtures) proves no crash path.

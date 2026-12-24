@@ -718,11 +718,15 @@ def preprocess_video(materials: List[MaterialInfo], clip_duration=4):
 
         ext = utils.parse_extension(material.url)
         try:
-            width, height, _, _ = utils.get_video_media_info(material.url)
-            is_video = True
+            width, height, duration, _ = utils.get_video_media_info(material.url)
+            # ffprobe reports JPEGs through the image2 demuxer as a 1-frame
+            # 0.04s "video" (25 fps), so a real probe success is not proof of
+            # video; anything under half a second is a still for our purposes.
+            is_video = duration > 0.5
         except Exception:
             try:
-                width, height = Image.open(material.url).size
+                with Image.open(material.url) as im:
+                    width, height = im.size
                 is_video = False
             except Exception:
                 logger.warning(f"unreadable material skipped: {material.url}")
@@ -742,6 +746,12 @@ def preprocess_video(materials: List[MaterialInfo], clip_duration=4):
         # Ken-Burns style zoom from 100% to ~112% over the clip: 0.03/s at
         # `fps` frames/s = 0.001 per output frame, centered on the image.
         video_file = f"{material.url}.mp4"
+        if max(width, height) > 2560:
+            # The final canvas is 1080p; capping the zoompan working size
+            # keeps 4K+ photos fast (zoompan cost scales with pixel count)
+            # while preserving plenty of headroom for the zoom.
+            ratio = 2560 / max(width, height)
+            width, height = int(width * ratio), int(height * ratio)
         w, h = width - width % 2, height - height % 2  # yuv420p needs even dims
         result = subprocess.run(
             [

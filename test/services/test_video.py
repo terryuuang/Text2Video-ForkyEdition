@@ -51,6 +51,29 @@ class TestVideoService(unittest.TestCase):
             self.assertTrue(materials[0].url.endswith(".mp4"))
             self.assertTrue(os.path.isfile(materials[0].url))
 
+    def test_preprocess_video_jpeg_probe_004s_becomes_full_clip(self):
+        # Regression: ffprobe reports JPEGs as 1-frame 0.04s "videos"
+        # (image2 demuxer @25fps). They used to pass the video probe and
+        # reach the renderer as sub-frame stills; they must become full
+        # Ken-Burns clips of the requested duration instead.
+        import numpy as np
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as d:
+            img = os.path.join(d, "photo.jpg")
+            arr = (np.random.default_rng(7).integers(0, 255, (720, 1280, 3))).astype("uint8")
+            Image.fromarray(arr).save(img, quality=92)
+            # Precondition: this file is exactly the 0.04s-probe JPEG shape.
+            self.assertLess(utils.get_video_media_info(img)[2], 0.5)
+
+            m = MaterialInfo(provider="local", url=img)
+            materials = vd.preprocess_video([m], clip_duration=2)
+            self.assertEqual(len(materials), 1)
+            self.assertNotEqual(materials[0].url, img)
+            duration = utils.get_media_duration(materials[0].url)
+            self.assertGreaterEqual(duration, 1.5)
+            self.assertLessEqual(duration, 2.5)
+
     def test_preprocess_video_skips_low_resolution(self):
         with tempfile.TemporaryDirectory() as d:
             small = os.path.join(d, "small.mp4")
