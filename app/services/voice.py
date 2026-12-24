@@ -151,12 +151,17 @@ def azure_tts_v1(
 
             async def _do() -> SubtitleTrack:
                 track = SubtitleTrack()
-                communicate = edge_tts.Communicate(text, voice_name, rate=rate_str)
+                # boundary="WordBoundary" is required on edge-tts >= 7: the
+                # default changed to SentenceBoundary, which yields no word
+                # cues and used to fail every synthesis here.
+                communicate = edge_tts.Communicate(
+                    text, voice_name, rate=rate_str, boundary="WordBoundary"
+                )
                 with open(voice_file, "wb") as file:
                     async for chunk in communicate.stream():
                         if chunk["type"] == "audio":
                             file.write(chunk["data"])
-                        elif chunk["type"] == "WordBoundary":
+                        elif chunk["type"] in ("WordBoundary", "SentenceBoundary"):
                             start = int(chunk["offset"])
                             track.add(start, start + int(chunk["duration"]), chunk["text"])
                 return track

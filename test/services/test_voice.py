@@ -84,6 +84,49 @@ class TestSubtitleBuilding(unittest.TestCase):
         os.remove(out)
 
 
+class TestEdgeTtsApiCompat(unittest.TestCase):
+    """Regression: edge-tts 7.x changed its default boundary to
+    SentenceBoundary; word-level cues must be requested explicitly, or every
+    synthesis 'succeeds' with zero subtitles and the task fails."""
+
+    def _run(self, chunk_types):
+        import tempfile
+
+        recorded = {}
+
+        class FakeCommunicate:
+            def __init__(self, text, voice, rate=None, boundary=None, **kw):
+                recorded["boundary"] = boundary
+
+            async def stream(self):
+                yield {"type": "audio", "data": b"\x00" * 64}
+                for i, t in enumerate(chunk_types):
+                    yield {"type": t, "offset": i * 5_000_000,
+                           "duration": 4_000_000, "text": f"w{i}"}
+
+        orig = vs.edge_tts.Communicate
+        vs.edge_tts.Communicate = FakeCommunicate
+        try:
+            out = tempfile.mktemp(suffix=".mp3")
+            track = vs.azure_tts_v1("測試", "zh-TW-X-Female", 1.0, out)
+        finally:
+            vs.edge_tts.Communicate = orig
+        return track, recorded, out
+
+    def test_requests_word_boundary_explicitly(self):
+        track, recorded, out = self._run(["WordBoundary", "WordBoundary"])
+        self.assertEqual(recorded["boundary"], "WordBoundary")
+        self.assertIsNotNone(track)
+        self.assertEqual(len(track.items), 2)
+        os.remove(out)
+
+    def test_sentence_boundary_chunks_still_produce_a_track(self):
+        track, _, out = self._run(["SentenceBoundary"])
+        self.assertIsNotNone(track)
+        self.assertEqual(len(track.items), 1)
+        os.remove(out)
+
+
 @unittest.skipUnless(
     os.environ.get("MPT_TEST_NETWORK") == "1", "set MPT_TEST_NETWORK=1 to hit Edge TTS"
 )
