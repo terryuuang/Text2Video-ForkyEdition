@@ -1,6 +1,7 @@
 import glob
 import os
 import pathlib
+import re
 import shutil
 from typing import Union
 
@@ -237,23 +238,45 @@ def _safe_task_file(request: Request, file_path: str) -> str:
     return full_path
 
 
+def parse_range_header(value: str | None, size: int):
+    """Parse a byte Range header into (start, end) inclusive, or None.
+
+    None means "serve the whole file": multi-range requests, malformed
+    values and unsatisfiable ranges all fall back to a full 200 response
+    instead of the previous behaviour, where `int("1023,2048")` (a legal
+    multi-range header) raised ValueError and the endpoint answered 500 —
+    on a public endpoint every such request was a free server-side error.
+    """
+    if not value:
+        return None
+    m = re.fullmatch(r"bytes=(\d*)-(\d*)", value.strip())
+    if not m:
+        return None
+    first, last = m.group(1), m.group(2)
+    if not first and not last:
+        return None
+    if not first:  # suffix range: last N bytes
+        suffix = int(last)
+        if suffix == 0:
+            return None
+        return max(0, size - suffix), size - 1
+    start = int(first)
+    end = min(int(last), size - 1) if last else size - 1
+    if start >= size or start > end:
+        return None
+    return start, end
+
+
 @router.get("/stream/{file_path:path}")
 async def stream_video(request: Request, file_path: str):
     video_path = _safe_task_file(request, file_path)
-    range_header = request.headers.get("Range")
     video_size = os.path.getsize(video_path)
-    start, end = 0, video_size - 1
-
-    length = video_size
-    if range_header:
-        range_ = range_header.split("bytes=")[1]
-        start, end = [int(part) if part else None for part in range_.split("-")]
-        if start is None:
-            start = video_size - end
-            end = video_size - 1
-        if end is None:
-            end = video_size - 1
-        length = end - start + 1
+    parsed = parse_range_header(request.headers.get("Range"), video_size)
+    if parsed is None:
+        start, end = 0, video_size - 1
+    else:
+        start, end = parsed
+    length = end - start + 1
 
     def file_iterator(file_path, offset=0, bytes_to_read=None):
         with open(file_path, "rb") as f:
