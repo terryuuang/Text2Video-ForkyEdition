@@ -30,9 +30,11 @@ from app.services import state as sm
 from app.services import task as tm
 from app.utils import utils
 
-# Authentication dependency
-# router = new_router(dependencies=[Depends(base.verify_token)])
-router = new_router()
+# Authentication dependency. verify_token() is a no-op while
+# app.api_key is empty (open mode, the WebUI default), so wiring it
+# unconditionally is safe; setting api_key in config.toml now actually
+# protects every endpoint.
+router = new_router(dependencies=[Depends(base.verify_token)])
 
 _enable_redis = config.app.get("enable_redis", False)
 _redis_host = config.app.get("redis_host", "localhost")
