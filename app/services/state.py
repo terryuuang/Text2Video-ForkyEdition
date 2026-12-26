@@ -68,24 +68,30 @@ class RedisState(BaseState):
     def get_all_tasks(self, page: int, page_size: int):
         start = (page - 1) * page_size
         end = start + page_size
-        tasks = []
+        # Full scan first, then slice. The previous window arithmetic sliced
+        # each SCAN batch with the cumulative offset AFTER adding it
+        # (`keys[start-total : end-total]`), which produced an empty window
+        # whenever a batch size equalled page_size — with the common
+        # count=page_size hint that means even page 1 returned [] while
+        # total reported keys. SCAN count is only a hint anyway, so the only
+        # reliable page window is over the collected key list.
+        keys = []
         cursor = 0
-        total = 0
         while True:
-            cursor, keys = self._redis.scan(cursor, count=page_size)
-            total += len(keys)
-            if total > start:
-                for key in keys[max(0, start - total):end - total]:
-                    task_data = self._redis.hgetall(key)
-                    task = {
-                        k.decode("utf-8"): self._convert_to_original_type(v) for k, v in task_data.items()
-                    }
-                    tasks.append(task)
-                    if len(tasks) >= page_size:
-                        break
-            if cursor == 0 or len(tasks) >= page_size:
+            cursor, batch = self._redis.scan(cursor, count=max(10, page_size))
+            keys.extend(batch)
+            if cursor == 0:
                 break
-        return tasks, total
+
+        tasks = []
+        for key in keys[start:end]:
+            task_data = self._redis.hgetall(key)
+            task = {
+                k.decode("utf-8"): self._convert_to_original_type(v)
+                for k, v in task_data.items()
+            }
+            tasks.append(task)
+        return tasks, len(keys)
 
     def update_task(
         self,
