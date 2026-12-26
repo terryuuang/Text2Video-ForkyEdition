@@ -50,6 +50,16 @@ def generate_terms(task_id, params, video_script):
 
         logger.debug(f"video terms: {utils.to_json(video_terms)}")
 
+    if isinstance(video_terms, str):
+        # llm.generate_terms reports total failure as an "Error: ..." string
+        # (the WebUI display contract). As search terms it would degrade into
+        # per-character queries, so fail the task with the provider message.
+        sm.state.update_task(
+            task_id, state=const.TASK_STATE_FAILED, message=video_terms
+        )
+        logger.error(f"failed to generate video terms: {video_terms}")
+        return None
+
     if not video_terms:
         sm.state.update_task(task_id, state=const.TASK_STATE_FAILED)
         logger.error("failed to generate video terms.")

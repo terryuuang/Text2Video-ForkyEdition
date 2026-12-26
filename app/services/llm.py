@@ -151,25 +151,41 @@ Generate a script for a video, depending on the subject of the video.
         response = re.sub(r"\(.*\)", "", response)
         return "\n\n".join(response.split("\n\n"))
 
+    last_error = ""
     for i in range(_max_retries):
         try:
             response = _generate_response(prompt=prompt)
-            if response:
-                final_script = format_response(response)
-            else:
+            # `_generate_response` reports failures as an "Error: ..." string
+            # instead of raising. They must not count as a script: previously
+            # the first error string broke out of this loop immediately, so
+            # `_max_retries` never applied to real (transient) failures.
+            if not response:
                 logger.error("llm returned an empty response")
-
-            # A quota-exhausted page from a free-tier provider is not a script.
-            if final_script and "當日額度已消耗完" in final_script:
-                raise ValueError(final_script)
-
-            if final_script:
-                break
+            elif response.startswith("Error: "):
+                last_error = response
+                logger.error(f"llm request failed: {response}")
+            else:
+                candidate = format_response(response)
+                # A quota-exhausted page from a free-tier provider is not a script.
+                if "當日額度已消耗完" in candidate:
+                    last_error = f"Error: {candidate}"
+                    logger.error(f"llm quota exhausted: {candidate}")
+                elif candidate:
+                    final_script = candidate
+                    break
+                else:
+                    logger.error("llm returned an empty response")
         except Exception as e:
+            last_error = f"Error: {e}"
             logger.error(f"failed to generate script: {e}")
 
-        if i < _max_retries:
+        if i < _max_retries - 1:
             logger.warning(f"failed to generate video script, trying again... {i + 1}")
+
+    if not final_script and last_error:
+        # Preserve the "Error: " prefix contract: task._start() fails the task
+        # when the returned script contains it.
+        final_script = last_error
 
     if "Error: " in final_script:
         logger.error(f"failed to generate video script: {final_script}")
@@ -210,18 +226,21 @@ Please note that you must use English for generating video search terms; Chinese
 
     search_terms = []
     response = ""
+    last_error = ""
     for i in range(_max_retries):
         try:
             response = _generate_response(prompt)
-            if "Error: " in response:
+            if response.startswith("Error: "):
+                # Retry transient LLM failures; the first error must not be
+                # returned as-is (see generate_script for the same contract).
+                last_error = response
                 logger.error(f"failed to generate video terms: {response}")
-                return response
-            parsed = json.loads(response)
+                response = ""
+            parsed = json.loads(response) if response else None
             if isinstance(parsed, list) and all(isinstance(t, str) for t in parsed):
                 search_terms = parsed
             else:
                 logger.error("response is not a list of strings.")
-                continue
         except Exception as e:
             logger.warning(f"failed to generate video terms: {str(e)}")
             if response:
@@ -235,8 +254,15 @@ Please note that you must use English for generating video search terms; Chinese
 
         if search_terms:
             break
-        if i < _max_retries:
+        if i < _max_retries - 1:
             logger.warning(f"failed to generate video terms, trying again... {i + 1}")
+
+    if not search_terms and last_error:
+        # Keep the "Error: " string contract relied on by webui/Main.py.
+        # task.generate_terms now fails the task explicitly when it receives
+        # a string instead of a list (an error string used to be iterated
+        # per-character as search terms downstream).
+        return last_error
 
     logger.success(f"completed: \n{search_terms}")
     return search_terms
