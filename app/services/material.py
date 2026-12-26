@@ -117,6 +117,15 @@ def search_videos_pixabay(
     return []
 
 
+def _is_decodable_video(path: str) -> bool:
+    """True when ffprobe reports a real video stream with frames."""
+    try:
+        duration, fps = utils.get_video_media_info(path)[2:4]
+        return duration > 0 and fps > 0
+    except Exception:
+        return False
+
+
 def save_video(video_url: str, save_dir: str = "") -> str:
     if not save_dir:
         save_dir = utils.storage_dir("cache_videos")
@@ -125,27 +134,41 @@ def save_video(video_url: str, save_dir: str = "") -> str:
     url_without_query = video_url.split("?")[0]
     video_path = f"{save_dir}/vid-{utils.md5(url_without_query)}.mp4"
 
-    # Reuse cached downloads.
+    # Reuse cached downloads — but only files that actually decode. A cache
+    # entry truncated by a killed process used to be trusted by size alone,
+    # so one torn download poisoned that URL's cache forever and fed garbage
+    # to the downstream ffprobe/concat stages.
     if os.path.exists(video_path) and os.path.getsize(video_path) > 0:
-        logger.info(f"video already exists: {video_path}")
-        return video_path
+        if _is_decodable_video(video_path):
+            logger.info(f"video already exists: {video_path}")
+            return video_path
+        logger.warning(f"cached file is not a valid video, re-downloading: {video_path}")
+        try:
+            os.remove(video_path)
+        except Exception:
+            pass
 
+    # Download to a .part file and publish with an atomic rename only after
+    # the probe passes, so a new torn write can never leave a size>0 junk
+    # entry under the final cache name.
+    part_path = f"{video_path}.part"
     try:
-        with open(video_path, "wb") as f:
+        with open(part_path, "wb") as f:
             f.write(
                 requests.get(
                     video_url, headers=UA_HEADERS, proxies=config.proxy, timeout=(60, 240)
                 ).content
             )
         # Only accept files that actually decode as video.
-        duration, fps = utils.get_video_media_info(video_path)[2:4]
-        if duration > 0 and fps > 0:
+        if _is_decodable_video(part_path):
+            os.replace(part_path, video_path)
             return video_path
+        logger.warning(f"downloaded file is not a valid video: {video_path}")
     except Exception as e:
         logger.warning(f"invalid video file: {video_path} => {str(e)}")
 
     try:
-        os.remove(video_path)
+        os.remove(part_path)
     except Exception:
         pass
     return ""
